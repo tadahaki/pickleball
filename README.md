@@ -36,7 +36,9 @@ The page opens on November 10, 2026. **All courts** shows Courts 01–04, and th
 
 Select **10 AM** for **Court 02** on November 10 to see the selected slot highlighted and the reservation card below the schedule. The card shows the court, surface, date, one-hour time range, and price. The availability summary counts courts open at 10 AM. Booked and held slots are disabled. November 12 shows the empty schedule state.
 
-To try a hold, use an existing Supabase Auth email/password account. Select **Reserve this court**, sign in if prompted, then select **Confirm 10-minute hold**. The confirmation shows the expiry in Philippine time. The schedule refreshes automatically, and the slot becomes available when the hold expires.
+Select **Reserve this court** to open checkout. The details and receipt picker are available as a preview. The sample GCash QR has no payment destination, and payment proof submission is disabled. Use **Back** or **Change** to return to the selected slot on the schedule.
+
+To try a hold, use an existing Supabase Auth email/password account. In checkout, select **Place a 10-minute hold**, sign in if prompted, then select **Confirm 10-minute hold**. The confirmation shows the expiry in Philippine time. The schedule refreshes automatically, and the slot becomes available when the hold expires.
 
 ## Background image
 

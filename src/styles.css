@@ -311,7 +311,6 @@ button:focus-visible,
 .slot-price { font-size: 1.625rem; }
 .reservation-actions, .reservation-form { display: grid; justify-items: start; gap: 10px; }
 .reservation-actions { justify-self: stretch; }
-.reservation-actions-expanded { grid-column: 1 / -1; }
 .reservation-form { width: min(100%, 510px); }
 .reservation-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; width: 100%; }
 .reservation-fields label { min-width: 0; font-size: .875rem; }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import CourtCheckout from './CourtCheckout.jsx'
 import SlotReservation from './SlotReservation.jsx'
 
 const firstSampleDate = '2026-11-10'
@@ -193,7 +194,10 @@ export default function App() {
   const [courtId, setCourtId] = useState('')
   const [courtOptions, setCourtOptions] = useState([])
   const [selection, setSelection] = useState(null)
+  const [checkoutKey, setCheckoutKey] = useState(null)
   const dateInput = useRef(null)
+  const scheduleTitle = useRef(null)
+  const focusScheduleOnReturn = useRef(false)
   const { result, retry } = useAvailability(date, courtId)
   const schedule = result?.data?.schedule
   const selectedDate = asDate(date)
@@ -201,10 +205,36 @@ export default function App() {
   const dateLabel = date === today ? `Today, ${monthDay.format(selectedDate)}` : shortDate.format(selectedDate)
   const selectedCourt = schedule?.find((court) => court.id === selection?.courtId)
   const selectedSlot = selectedCourt?.slots.find((slot) => slot.time === selection.time)
+  const selectionKey = selection && `${selection.courtId}/${date}/${selection.time}`
+  const checkoutOpen = Boolean(selectionKey && checkoutKey === selectionKey)
+  const session = selection && {
+    selection,
+    surface: selectedCourt?.surface ?? selection.surface,
+    date,
+    timeRange: slotTimeRange(selection.time),
+    price: dollars.format((selectedCourt?.hourlyRateCents ?? selection.rate) / 100),
+    slot: selectedSlot,
+  }
 
   useEffect(() => {
     if (result?.data) setCourtOptions(result.data.courts)
   }, [result])
+
+  useEffect(() => {
+    function restoreView(event) {
+      setCheckoutKey(event.state?.courtCheckout ?? null)
+    }
+    window.addEventListener('popstate', restoreView)
+    return () => window.removeEventListener('popstate', restoreView)
+  }, [])
+
+  useEffect(() => {
+    if (checkoutOpen) focusScheduleOnReturn.current = true
+    else if (focusScheduleOnReturn.current) {
+      focusScheduleOnReturn.current = false
+      scheduleTitle.current?.focus()
+    }
+  }, [checkoutOpen])
 
   function changeDate(value, startNewWeek = false) {
     if (value !== date) setSelection(null)
@@ -223,6 +253,22 @@ export default function App() {
     input.showPicker?.()
   }
 
+  function openCheckout() {
+    window.history.pushState({ courtCheckout: selectionKey }, '', '#reserve')
+    setCheckoutKey(selectionKey)
+  }
+
+  function returnToSchedule() {
+    window.history.back()
+  }
+
+  function followScheduleLink(event) {
+    if (checkoutOpen) {
+      event.preventDefault()
+      returnToSchedule()
+    }
+  }
+
   const openCourts = schedule?.filter((court) => court.slots.some((slot) =>
     slot.available && (!selection || slot.time === selection.time))).length
   const hasHeldSlots = schedule?.some((court) => court.slots.some((slot) => slot.heldUntil))
@@ -237,89 +283,86 @@ export default function App() {
   return (
     <div className="site-shell" id="top">
       <header className="site-header d-flex align-items-center justify-content-between">
-        <a className="wordmark" href="#top">Pickleball</a>
+        <a className="wordmark" href="#top" onClick={followScheduleLink}>Pickleball</a>
         <nav className="site-nav d-flex align-items-center" aria-label="Main navigation">
-          <a href="#top">Home</a>
-          <a href="#schedule" aria-current="page">Courts</a>
+          <a href="#top" onClick={followScheduleLink}>Home</a>
+          <a href="#schedule" onClick={followScheduleLink} aria-current="page">Courts</a>
         </nav>
-        <button className="btn header-action" type="button" onClick={openCalendar}>
+        <button className="btn header-action" type="button" onClick={checkoutOpen ? returnToSchedule : openCalendar}>
           Book <span aria-hidden="true">↗</span>
         </button>
       </header>
 
       <main className="main-content">
-        <section className="hero" aria-labelledby="page-title">
-          <div>
-            <h1 id="page-title">Find your court. Make your next game.</h1>
-            <p>Check the schedule, choose an open time, and get out on the court.</p>
-          </div>
-          <aside className="availability-summary" aria-label="Availability summary">
-            <strong>{summary}</strong>
-            <span>{date === today ? 'Today' : dateLabel}{summaryTime} · 1-hour sessions</span>
-          </aside>
-        </section>
-
-        <section className="schedule-panel" aria-labelledby="schedule-title" id="schedule">
-          <div className="schedule-toolbar">
-            <h2 id="schedule-title">Find an available time</h2>
-            <div className="schedule-controls d-flex align-items-center">
-              <label className="visually-hidden" htmlFor="court-filter">Court</label>
-              <select className="form-select court-filter" id="court-filter" value={courtId}
-                onChange={(event) => {
-                  setCourtId(event.target.value)
-                  setSelection(null)
-                }}>
-                <option value="">All courts</option>
-                {courtOptions.map((court) => <option value={court.id} key={court.id}>{court.name}</option>)}
-              </select>
-              <span className="duration">1 hour</span>
-            </div>
-          </div>
-
-          <DateStrip date={date} today={today} dateInput={dateInput} weekStart={weekStart}
-            onDateChange={changeDate} onWeekChange={changeWeek} />
-
-          <div className="schedule-meta">
-            <div>
-              <h3>{longDate.format(selectedDate)}</h3>
-              <p>All times are Philippine time</p>
-            </div>
-            <ul className="schedule-legend list-unstyled d-flex" aria-label="Time slot statuses">
-              <li><span className="status-dot status-available" />Available</li>
-              <li><span className="status-dot status-selected" />Selected</li>
-              {hasHeldSlots && <li><span className="status-dot status-held" />Held</li>}
-              <li><span className="status-dot" />Booked</li>
-            </ul>
-          </div>
-
-          {!result && <p className="schedule-message" role="status">Loading time slots…</p>}
-          {result?.error && (
-            <div className="schedule-message">
-              <p role="alert">{result.error}</p>
-              <button className="btn retry-button" type="button" onClick={retry}>Try again</button>
-            </div>
-          )}
-          {schedule && <Schedule courts={schedule} selection={selection} onSelect={setSelection} />}
-        </section>
-
-        {selection && (
-          <SlotReservation
-            key={`${selection.courtId}/${date}/${selection.time}`}
-            selection={selection}
-            surface={selectedCourt?.surface ?? selection.surface}
-            date={date}
-            dateLabel={dateLabel}
-            timeRange={slotTimeRange(selection.time)}
-            price={dollars.format((selectedCourt?.hourlyRateCents ?? selection.rate) / 100)}
-            slot={selectedSlot}
-            refresh={retry}
-          />
+        {checkoutOpen && (
+          <CourtCheckout key={selectionKey} {...session}
+            dateLabel={`${longDate.format(selectedDate)}, ${selectedDate.getUTCFullYear()}`}
+            refresh={retry} onBack={returnToSchedule} />
         )}
+        <div hidden={checkoutOpen}>
+          <section className="hero" aria-labelledby="page-title">
+            <div>
+              <h1 id="page-title">Find your court. Make your next game.</h1>
+              <p>Check the schedule, choose an open time, and get out on the court.</p>
+            </div>
+            <aside className="availability-summary" aria-label="Availability summary">
+              <strong>{summary}</strong>
+              <span>{date === today ? 'Today' : dateLabel}{summaryTime} · 1-hour sessions</span>
+            </aside>
+          </section>
+
+          <section className="schedule-panel" aria-labelledby="schedule-title" id="schedule">
+            <div className="schedule-toolbar">
+              <h2 id="schedule-title" tabIndex={-1} ref={scheduleTitle}>Find an available time</h2>
+              <div className="schedule-controls d-flex align-items-center">
+                <label className="visually-hidden" htmlFor="court-filter">Court</label>
+                <select className="form-select court-filter" id="court-filter" value={courtId}
+                  onChange={(event) => {
+                    setCourtId(event.target.value)
+                    setSelection(null)
+                  }}>
+                  <option value="">All courts</option>
+                  {courtOptions.map((court) => <option value={court.id} key={court.id}>{court.name}</option>)}
+                </select>
+                <span className="duration">1 hour</span>
+              </div>
+            </div>
+
+            <DateStrip date={date} today={today} dateInput={dateInput} weekStart={weekStart}
+              onDateChange={changeDate} onWeekChange={changeWeek} />
+
+            <div className="schedule-meta">
+              <div>
+                <h3>{longDate.format(selectedDate)}</h3>
+                <p>All times are Philippine time</p>
+              </div>
+              <ul className="schedule-legend list-unstyled d-flex" aria-label="Time slot statuses">
+                <li><span className="status-dot status-available" />Available</li>
+                <li><span className="status-dot status-selected" />Selected</li>
+                {hasHeldSlots && <li><span className="status-dot status-held" />Held</li>}
+                <li><span className="status-dot" />Booked</li>
+              </ul>
+            </div>
+
+            {!result && <p className="schedule-message" role="status">Loading time slots…</p>}
+            {result?.error && (
+              <div className="schedule-message">
+                <p role="alert">{result.error}</p>
+                <button className="btn retry-button" type="button" onClick={retry}>Try again</button>
+              </div>
+            )}
+            {schedule && <Schedule courts={schedule} selection={selection} onSelect={setSelection} />}
+          </section>
+
+          {session && <SlotReservation {...session} dateLabel={dateLabel} onReserve={openCheckout} />}
+        </div>
       </main>
 
-      <footer className="site-footer">
-        {selection ? 'Choose any available slot to update your selection.' : 'Choose any available slot to preview it.'}
-      </footer>
+      {!checkoutOpen && (
+        <footer className="site-footer">
+          {selection ? 'Choose any available slot to update your selection.' : 'Choose any available slot to preview it.'}
+        </footer>
+      )}
     </div>
   )
 }
