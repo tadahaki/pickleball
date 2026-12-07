@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import SlotReservation from './SlotReservation.jsx'
 
 const firstSampleDate = '2026-11-10'
 const weekdays = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' })
 const monthYear = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const longDate = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })
 const shortDate = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' })
 const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
 const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', trailingZeroDisplay: 'stripIfInteger' })
 
@@ -23,50 +26,76 @@ function timeLabel(time) {
   return clock.format(new Date(`2000-01-01T${time}:00Z`))
 }
 
+function slotTimeRange(time) {
+  const start = new Date(`2000-01-01T${time}:00Z`)
+  const end = new Date(+start + 60 * 60 * 1000)
+  return start.getUTCDate() === end.getUTCDate()
+    ? clock.formatRange(start, end)
+    : `${clock.format(start)} – ${clock.format(end)}`
+}
+
 function useAvailability(date, courtId) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState(null)
+  const retry = useCallback(() => setAttempt((value) => value + 1), [])
   const url = `/api/availability?${new URLSearchParams(courtId ? { date, courtId } : { date })}`
 
   useEffect(() => {
     const controller = new AbortController()
-    setResult(null)
+    let timer
+
+    function refreshOnReturn() {
+      if (document.visibilityState === 'visible') retry()
+    }
+    document.addEventListener('visibilitychange', refreshOnReturn)
 
     async function load() {
+      let refreshDelay = 20_000
       try {
         const response = await fetch(url, { signal: controller.signal })
         const data = await response.json()
         if (!response.ok) throw new Error(data.message)
-        if (!controller.signal.aborted) setResult({ url, attempt, data })
+        if (controller.signal.aborted) return
+        setResult({ url, data })
+        const serverTime = Date.parse(data.serverTime)
+        for (const court of data.schedule) {
+          for (const slot of court.slots) {
+            if (slot.heldUntil) {
+              const remaining = Date.parse(slot.heldUntil) - serverTime
+              refreshDelay = Math.min(refreshDelay, Math.max(250, remaining + 100))
+            }
+          }
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           const message = error instanceof TypeError || error instanceof SyntaxError
             ? 'Could not reach the availability server. Check that Express is running and try again.'
             : error.message
-          setResult({ url, attempt, error: message })
+          setResult((previous) => previous?.url === url && previous.data ? previous : { url, error: message })
         }
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(load, refreshDelay)
       }
     }
 
     load()
-    return () => controller.abort()
-  }, [url, attempt])
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refreshOnReturn)
+    }
+  }, [url, attempt, retry])
 
   return {
-    result: result?.url === url && result.attempt === attempt ? result : null,
-    retry: () => setAttempt((value) => value + 1),
+    result: result?.url === url ? result : null,
+    retry,
   }
 }
 
-function DateStrip({ date, dateInput, weekStart, onDateChange, onWeekChange }) {
+function DateStrip({ date, today, dateInput, weekStart, onDateChange, onWeekChange }) {
   const dates = Array.from({ length: 7 }, (_, index) => moveDate(weekStart, index)).filter(Boolean)
   const firstMonth = monthYear.format(asDate(dates[0]))
   const lastMonth = monthYear.format(asDate(dates.at(-1)))
-  const today = new Date()
-  const todayYear = today.getFullYear()
-  const todayMonth = String(today.getMonth() + 1).padStart(2, '0')
-  const todayDay = String(today.getDate()).padStart(2, '0')
-  const todayDate = `${todayYear}-${todayMonth}-${todayDay}`
 
   return (
     <div className="calendar" id="calendar">
@@ -96,11 +125,11 @@ function DateStrip({ date, dateInput, weekStart, onDateChange, onWeekChange }) {
             const value = asDate(day)
             return (
               <button className="btn date-card" type="button" key={day} aria-pressed={day === date}
-                aria-label={longDate.format(value)} aria-current={day === todayDate ? 'date' : undefined}
+                aria-label={longDate.format(value)} aria-current={day === today ? 'date' : undefined}
                 onClick={() => onDateChange(day)}>
                 <span className="date-weekday">{weekdays.format(value)}</span>
                 <span className="date-number">{value.getUTCDate()}</span>
-                {day === todayDate && <span className="date-today">Today</span>}
+                {day === today && <span className="date-today">Today</span>}
               </button>
             )
           })}
@@ -138,15 +167,16 @@ function Schedule({ courts, selection, onSelect }) {
               const slot = slotsByTime.get(time)
               if (!slot) return <span className="slot-missing" key={time} aria-hidden="true">—</span>
 
-              const selected = selection?.courtId === court.id && selection.time === time
-              const status = slot.available ? 'Available' : 'Booked'
+              const selected = slot.available && selection?.courtId === court.id && selection.time === time
+              const status = slot.available ? 'Available' : slot.heldUntil ? 'Held' : 'Booked'
               return (
-                <button type="button" className="btn slot-button" key={time} disabled={!slot.available}
+                <button type="button" className={status === 'Held' ? 'btn slot-button slot-held' : 'btn slot-button'}
+                  key={time} disabled={!slot.available}
                   aria-pressed={slot.available ? selected : undefined}
                   aria-label={`${court.name}, ${timeLabel(time)}, ${status}`}
-                  onClick={() => onSelect({ courtId: court.id, courtName: court.name, time })}>
+                  onClick={() => onSelect({ courtId: court.id, courtName: court.name, surface: court.surface, rate: court.hourlyRateCents, time })}>
                   <span className="slot-time">{timeLabel(time)}</span>
-                  <span className="slot-status">{selected ? 'Selected' : status}</span>
+                  <span className="slot-status">{selected ? <><span aria-hidden="true">✓ </span>Selected</> : status}</span>
                 </button>
               )
             })}
@@ -167,6 +197,10 @@ export default function App() {
   const { result, retry } = useAvailability(date, courtId)
   const schedule = result?.data?.schedule
   const selectedDate = asDate(date)
+  const today = venueDate.format(new Date())
+  const dateLabel = date === today ? `Today, ${monthDay.format(selectedDate)}` : shortDate.format(selectedDate)
+  const selectedCourt = schedule?.find((court) => court.id === selection?.courtId)
+  const selectedSlot = selectedCourt?.slots.find((slot) => slot.time === selection.time)
 
   useEffect(() => {
     if (result?.data) setCourtOptions(result.data.courts)
@@ -189,7 +223,10 @@ export default function App() {
     input.showPicker?.()
   }
 
-  const openCourts = schedule?.filter((court) => court.slots.some((slot) => slot.available)).length
+  const openCourts = schedule?.filter((court) => court.slots.some((slot) =>
+    slot.available && (!selection || slot.time === selection.time))).length
+  const hasHeldSlots = schedule?.some((court) => court.slots.some((slot) => slot.heldUntil))
+  const summaryTime = selection ? ` at ${timeLabel(selection.time)}` : ''
   let summary = 'Checking court availability…'
   if (result?.error) summary = 'Schedule unavailable'
   if (schedule) {
@@ -218,7 +255,7 @@ export default function App() {
           </div>
           <aside className="availability-summary" aria-label="Availability summary">
             <strong>{summary}</strong>
-            <span>{shortDate.format(selectedDate)} · 1-hour sessions</span>
+            <span>{date === today ? 'Today' : dateLabel}{summaryTime} · 1-hour sessions</span>
           </aside>
         </section>
 
@@ -239,17 +276,18 @@ export default function App() {
             </div>
           </div>
 
-          <DateStrip date={date} dateInput={dateInput} weekStart={weekStart}
+          <DateStrip date={date} today={today} dateInput={dateInput} weekStart={weekStart}
             onDateChange={changeDate} onWeekChange={changeWeek} />
 
           <div className="schedule-meta">
             <div>
               <h3>{longDate.format(selectedDate)}</h3>
-              <p>All times are local</p>
+              <p>All times are Philippine time</p>
             </div>
             <ul className="schedule-legend list-unstyled d-flex" aria-label="Time slot statuses">
               <li><span className="status-dot status-available" />Available</li>
               <li><span className="status-dot status-selected" />Selected</li>
+              {hasHeldSlots && <li><span className="status-dot status-held" />Held</li>}
               <li><span className="status-dot" />Booked</li>
             </ul>
           </div>
@@ -262,19 +300,26 @@ export default function App() {
             </div>
           )}
           {schedule && <Schedule courts={schedule} selection={selection} onSelect={setSelection} />}
-
-          <div className="preview-region" aria-live="polite" aria-atomic="true">
-            {selection && (
-              <div className="slot-preview">
-                <h3>Slot preview</h3>
-                <p>{selection.courtName} · {longDate.format(selectedDate)}, {selectedDate.getUTCFullYear()} · {timeLabel(selection.time)}</p>
-              </div>
-            )}
-          </div>
         </section>
+
+        {selection && (
+          <SlotReservation
+            key={`${selection.courtId}/${date}/${selection.time}`}
+            selection={selection}
+            surface={selectedCourt?.surface ?? selection.surface}
+            date={date}
+            dateLabel={dateLabel}
+            timeRange={slotTimeRange(selection.time)}
+            price={dollars.format((selectedCourt?.hourlyRateCents ?? selection.rate) / 100)}
+            slot={selectedSlot}
+            refresh={retry}
+          />
+        )}
       </main>
 
-      <footer className="site-footer">Choose any available slot to preview it.</footer>
+      <footer className="site-footer">
+        {selection ? 'Choose any available slot to update your selection.' : 'Choose any available slot to preview it.'}
+      </footer>
     </div>
   )
 }

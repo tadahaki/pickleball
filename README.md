@@ -1,19 +1,20 @@
 # Pickleball court availability
 
-Choose a date and court to see one-hour slots. Selecting an available slot previews the court, date, and start time. The React app reads schedules through Express and the Supabase Data API.
+Choose a date and court to see one-hour slots. Select an available slot to review its court, date, time, and price. Players with a Supabase Auth account can confirm a 10-minute hold. The React app reads schedules and requests holds through Express.
 
 ## Connect and run
 
-1. Run [`supabase/setup.sql`](supabase/setup.sql) in the project's SQL Editor. If you ran the one-court setup earlier, run the updated script to add Courts 02–04 and any missing sample slots. The seed keeps existing court and slot records.
-2. If `.env` is missing, use PowerShell to copy the template.
+1. For a new project, run [`supabase/setup.sql`](supabase/setup.sql) in the project's SQL Editor. If your availability page already works, start at step 2.
+2. In the same project's SQL Editor, run the full contents of [the slot holds migration](supabase/migrations/20261207000000_court_slot_holds.sql) once. It adds the hold table and updates the availability RPC in a single transaction.
+3. If `.env` is missing, use PowerShell to copy the template.
 
    ```powershell
    Copy-Item .env.example .env
    ```
 
-   Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `.env` using the project's Connect dialog. The server uses the key to call the read-only `pickleball_availability` function. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+   Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `.env` using the project's Connect dialog. The server shares the publishable key with the browser for sign-in and verifies the player's access token before requesting a hold. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
 
-3. With Node.js 22.12 or later, install the dependencies and start Vite and Express.
+4. With Node.js 22.12 or later, install the dependencies and start Vite and Express.
 
    ```powershell
    npm ci
@@ -33,7 +34,9 @@ The page opens on November 10, 2026. **All courts** shows Courts 01–04, and th
 | Court 03 | 8 AM, 10 AM, noon, 1 PM, 3 PM | 9 AM, 11 AM, 2 PM |
 | Court 04 | 10 AM, 11 AM, 1 PM, 2 PM | 8 AM, 9 AM, noon, 3 PM |
 
-Choose **Court 04** and select **10 AM** on November 10. Switch to November 11 and select **8 AM**. Each selection displays a preview with **Court 04**, the selected date, and the start time. Booked slots are disabled. November 12 shows the empty schedule state.
+Select **10 AM** for **Court 02** on November 10 to see the selected slot highlighted and the reservation card below the schedule. The card shows the court, surface, date, one-hour time range, and price. The availability summary counts courts open at 10 AM. Booked and held slots are disabled. November 12 shows the empty schedule state.
+
+To try a hold, use an existing Supabase Auth email/password account. Select **Reserve this court**, sign in if prompted, then select **Confirm 10-minute hold**. The confirmation shows the expiry in Philippine time. The schedule refreshes automatically, and the slot becomes available when the hold expires.
 
 ## Background image
 
