@@ -10,7 +10,7 @@ const shortDate = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 's
 const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit' })
 const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
-const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', trailingZeroDisplay: 'stripIfInteger' })
+const pesos = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', trailingZeroDisplay: 'stripIfInteger' })
 
 function asDate(date) {
   return new Date(`${date}T00:00:00Z`)
@@ -161,7 +161,7 @@ function Schedule({ courts, selection, onSelect }) {
           <section className="schedule-row court-row" aria-labelledby={`court-${court.id}`} key={court.id}>
             <div className="court-label">
               <h3 id={`court-${court.id}`}>{court.name}</h3>
-              <p>{court.surface} · {dollars.format(court.hourlyRateCents / 100)} / hr</p>
+              <p>{court.surface} · {pesos.format(court.hourlyRateCents / 100)} / hr</p>
             </div>
             {court.slots.length === 0 && <p className="court-empty">No time slots listed.</p>}
             {times.map((time) => {
@@ -212,7 +212,7 @@ export default function App() {
     surface: selectedCourt?.surface ?? selection.surface,
     date,
     timeRange: slotTimeRange(selection.time),
-    price: dollars.format((selectedCourt?.hourlyRateCents ?? selection.rate) / 100),
+    price: pesos.format((selectedCourt?.hourlyRateCents ?? selection.rate) / 100),
     slot: selectedSlot,
   }
 
