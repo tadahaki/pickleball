@@ -25,7 +25,9 @@ Choose a date and court to see one-hour slots. Select an available slot to revie
 
 ## Try the sample schedule
 
-The page opens on November 10, 2026. **All courts** shows Courts 01–04, and the court filter narrows the schedule to one court. Each court has eight one-hour slots, starting at 8 AM through 3 PM. Slots outside the available times below show as **Booked**.
+The homepage follows the supplied landing-page design, with live availability for the sample date, November 10, 2026, at 10 AM. Its date label identifies the sample date rather than calling it today. Court counts and starting prices come from the availability API. The featured card offers a court session; gear packages are not configured in the booking system.
+
+Select **Courts**, **Book**, **View all slots**, or **Book a court** to open the schedule. **Home** returns to the landing page. **All courts** shows Courts 01–04, and the court filter narrows the schedule to one court. Each court has eight one-hour slots, starting at 8 AM through 3 PM. Slots outside the available times below show as **Booked**.
 
 | Court | Available on Tue, Nov 10, 2026 | Available on Wed, Nov 11, 2026 |
 | --- | --- | --- |

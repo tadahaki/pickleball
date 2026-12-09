@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import CourtCheckout from './CourtCheckout.jsx'
 import SlotReservation from './SlotReservation.jsx'
+import LandingPage from './LandingPage.jsx'
 
 const firstSampleDate = '2026-11-10'
 const weekdays = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' })
@@ -189,6 +190,7 @@ function Schedule({ courts, selection, onSelect }) {
 }
 
 export default function App() {
+  const [page, setPage] = useState(() => ['#schedule', '#calendar'].includes(window.location.hash) ? 'courts' : 'home')
   const [date, setDate] = useState(firstSampleDate)
   const [weekStart, setWeekStart] = useState(firstSampleDate)
   const [courtId, setCourtId] = useState('')
@@ -198,7 +200,7 @@ export default function App() {
   const dateInput = useRef(null)
   const scheduleTitle = useRef(null)
   const focusScheduleOnReturn = useRef(false)
-  const { result, retry } = useAvailability(date, courtId)
+  const { result, retry } = useAvailability(date, page === 'home' ? '' : courtId)
   const schedule = result?.data?.schedule
   const selectedDate = asDate(date)
   const today = venueDate.format(new Date())
@@ -207,6 +209,7 @@ export default function App() {
   const selectedSlot = selectedCourt?.slots.find((slot) => slot.time === selection.time)
   const selectionKey = selection && `${selection.courtId}/${date}/${selection.time}`
   const checkoutOpen = Boolean(selectionKey && checkoutKey === selectionKey)
+  const isHome = page === 'home' && !checkoutOpen
   const session = selection && {
     selection,
     surface: selectedCourt?.surface ?? selection.surface,
@@ -217,8 +220,21 @@ export default function App() {
   }
 
   useEffect(() => {
+    function changePage() {
+      setPage(['#schedule', '#calendar', '#reserve'].includes(window.location.hash) ? 'courts' : 'home')
+    }
+    window.addEventListener('hashchange', changePage)
+    return () => window.removeEventListener('hashchange', changePage)
+  }, [])
+
+  useEffect(() => {
     if (result?.data) setCourtOptions(result.data.courts)
   }, [result])
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    if (page === 'courts') scheduleTitle.current?.focus({ preventScroll: true })
+  }, [page])
 
   useEffect(() => {
     function restoreView(event) {
@@ -232,9 +248,9 @@ export default function App() {
     if (checkoutOpen) focusScheduleOnReturn.current = true
     else if (focusScheduleOnReturn.current) {
       focusScheduleOnReturn.current = false
-      scheduleTitle.current?.focus()
+      if (page === 'courts') scheduleTitle.current?.focus()
     }
-  }, [checkoutOpen])
+  }, [checkoutOpen, page])
 
   function changeDate(value, startNewWeek = false) {
     if (value !== date) setSelection(null)
@@ -245,12 +261,6 @@ export default function App() {
   function changeWeek(days) {
     changeDate(moveDate(date, days))
     setWeekStart(moveDate(weekStart, days))
-  }
-
-  function openCalendar() {
-    const input = dateInput.current
-    input.focus()
-    input.showPicker?.()
   }
 
   function openCheckout() {
@@ -265,9 +275,16 @@ export default function App() {
   function followScheduleLink(event) {
     if (checkoutOpen) {
       event.preventDefault()
-      returnToSchedule()
+      const hash = event.currentTarget.hash
+      window.history.pushState(null, '', hash)
+      setCheckoutKey(null)
+      setPage(hash === '#top' ? 'home' : 'courts')
     }
   }
+
+  const previewTime = selection?.time ?? (schedule?.some((court) => court.slots.some((slot) => slot.time === '10:00'))
+    ? '10:00' : schedule?.flatMap((court) => court.slots.map((slot) => slot.time)).sort()[0])
+  const minimumRate = schedule?.length ? Math.min(...schedule.map((court) => court.hourlyRateCents)) : null
 
   const openCourts = schedule?.filter((court) => court.slots.some((slot) =>
     slot.available && (!selection || slot.time === selection.time))).length
@@ -281,25 +298,29 @@ export default function App() {
   }
 
   return (
-    <div className="site-shell" id="top">
+    <div className={`site-shell${isHome ? ' is-home' : ''}`} id="top">
       <header className="site-header d-flex align-items-center justify-content-between">
         <a className="wordmark" href="#top" onClick={followScheduleLink}>Pickleball</a>
         <nav className="site-nav d-flex align-items-center" aria-label="Main navigation">
-          <a href="#top" onClick={followScheduleLink}>Home</a>
-          <a href="#schedule" onClick={followScheduleLink} aria-current="page">Courts</a>
+          <a href="#top" onClick={followScheduleLink} aria-current={isHome ? 'page' : undefined}>Home</a>
+          <a href="#schedule" onClick={followScheduleLink} aria-current={!isHome ? 'page' : undefined}>Courts</a>
         </nav>
-        <button className="btn header-action" type="button" onClick={checkoutOpen ? returnToSchedule : openCalendar}>
+        <a className="btn header-action" href="#schedule" onClick={followScheduleLink}>
           Book <span aria-hidden="true">↗</span>
-        </button>
+        </a>
       </header>
 
       <main className="main-content">
+        {isHome && <LandingPage schedule={schedule} error={result?.error}
+          dateLabel={date === today ? 'Today' : monthDay.format(selectedDate)}
+          previewTime={previewTime} timeRange={previewTime ? slotTimeRange(previewTime) : null}
+          price={minimumRate === null ? null : pesos.format(minimumRate / 100)} onRetry={retry} />}
         {checkoutOpen && (
           <CourtCheckout key={selectionKey} {...session}
             dateLabel={`${longDate.format(selectedDate)}, ${selectedDate.getUTCFullYear()}`}
             refresh={retry} onBack={returnToSchedule} />
         )}
-        <div hidden={checkoutOpen}>
+        <div hidden={checkoutOpen || isHome}>
           <section className="hero" aria-labelledby="page-title">
             <div>
               <h1 id="page-title">Find your court. Make your next game.</h1>
@@ -358,7 +379,7 @@ export default function App() {
         </div>
       </main>
 
-      {!checkoutOpen && (
+      {!checkoutOpen && !isHome && (
         <footer className="site-footer">
           {selection ? 'Choose any available slot to update your selection.' : 'Choose any available slot to preview it.'}
         </footer>
