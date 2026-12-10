@@ -278,26 +278,33 @@ button:focus-visible,
 .retry-button { min-height: 44px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); }
 .retry-button:hover { background: var(--open); color: var(--ink); }
 
+.selection-modal {
+  width: min(520px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: #242b26;
+  color: var(--ink);
+  box-shadow: 0 24px 80px #0008;
+}
+.selection-modal::backdrop { background: #0c120ed9; }
+.selection-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.selection-modal-header h2 { margin: 0; font-size: 1.5rem; }
+.selection-close { flex-shrink: 0; width: 44px; height: 44px; padding: 0; color: var(--ink); font-size: 1.75rem; border-radius: 50%; }
+.selection-close:hover, .selection-edit:hover { background: var(--open); color: var(--ink); }
+.selection-edit { width: 100%; min-height: 44px; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; }
+.selection-review { position: fixed; right: 20px; bottom: 20px; z-index: 10; width: auto; max-width: calc(100% - 40px); box-shadow: 0 8px 32px #0006; }
+
 .slot-preview {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 16px;
   min-height: 110px;
-  margin-top: 18px;
-  padding: 18px 23px;
-  border: 1px solid var(--line);
-  border-radius: 32px;
-  background: #242b26;
-}
-
-.selection-court h2 {
-  margin: 0 0 10px;
-  color: var(--muted);
-  font-size: .625rem;
-  font-weight: 650;
-  font-style: italic;
-  text-transform: uppercase;
 }
 
 .selection-court-details { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 24px; }
@@ -311,6 +318,9 @@ button:focus-visible,
 .slot-price { font-size: 1.625rem; }
 .reservation-actions, .reservation-form { display: grid; justify-items: start; gap: 10px; }
 .reservation-actions { justify-self: stretch; }
+.slot-preview .selection-time { grid-column: 1 / -1; grid-row: 2; }
+.slot-preview .selection-price { text-align: right; }
+.slot-preview .reservation-actions { grid-column: 1 / -1; }
 .reservation-form { width: min(100%, 510px); }
 .reservation-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; width: 100%; }
 .reservation-fields label { min-width: 0; font-size: .875rem; }
@@ -353,9 +363,6 @@ button:focus-visible,
   .schedule-grid:not(.schedule-grid-stacked) .slot-missing { display: block; text-align: center; color: var(--muted); }
   .schedule-grid:not(.schedule-grid-stacked) .court-label { grid-column: auto; }
   .schedule-grid:not(.schedule-grid-stacked) .court-row { padding-top: 0; border-top: 0; }
-  .slot-preview {
-    grid-template-columns: minmax(0, 19.5%) minmax(0, 1fr) 116px clamp(190px, 17vw, 244px);
-  }
 }
 
 @media (max-width: 767px) {
@@ -382,7 +389,7 @@ button:focus-visible,
   .schedule-legend { justify-content: flex-start; flex-wrap: wrap; gap: 8px 16px; margin: 0; width: auto; }
   .schedule-legend li { gap: 5px; }
   .schedule-grid { margin-top: 16px; }
-  .slot-preview { padding: 16px; border-radius: 22px; }
+  .selection-modal { padding: 20px; }
   .site-footer { padding-block: 18px 22px; }
 }
 

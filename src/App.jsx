@@ -424,6 +424,7 @@ function CustomerApp() {
   const [courtId, setCourtId] = useState('')
   const [courtOptions, setCourtOptions] = useState([])
   const [selection, setSelection] = useState(null)
+  const [selectionOpen, setSelectionOpen] = useState(false)
   const [checkoutKey, setCheckoutKey] = useState(null)
 
   const dateInput = useRef(null)
@@ -574,6 +575,10 @@ const isCourts = page === 'courts' && !checkoutOpen
 
   // Toggle one hour without removing other selected hours.
   function toggleSlot(slot) {
+    setSelectionOpen(
+      selection?.courtId !== slot.courtId ||
+      !selection.times.includes(slot.time)
+    )
     setSelection((current) => {
       // Selecting a different court starts a fresh selection.
       if (!current || current.courtId !== slot.courtId) {
@@ -607,6 +612,7 @@ const isCourts = page === 'courts' && !checkoutOpen
   function openCheckout() {
     if (!selectionKey || !slotsAvailable) return
 
+    setSelectionOpen(false)
     window.history.pushState(
       { courtCheckout: selectionKey },
       '',
@@ -905,12 +911,23 @@ const isCourts = page === 'courts' && !checkoutOpen
             )}
           </section>
 
-          {session && (
+          {session && isCourts && selectionOpen && (
             <SlotReservation
               {...session}
               dateLabel={dateLabel}
               onReserve={openCheckout}
+              onDismiss={() => setSelectionOpen(false)}
             />
+          )}
+          {session && isCourts && !selectionOpen && (
+            <button
+              className="btn reservation-button selection-review"
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => setSelectionOpen(true)}
+            >
+              Review selection ({totalHours} {totalHours === 1 ? 'hour' : 'hours'})
+            </button>
           )}
         </div>
       </main>
