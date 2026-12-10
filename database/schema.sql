@@ -1,11 +1,13 @@
--- Canonical schema exported from the live PostgreSQL 18.4 database.
--- Schema only: no customer, booking, payment, or admin account records are included.
+﻿-- Canonical schema exported from the live PostgreSQL database.
+-- Schema only: no customer, booking, payment, or admin account records.
 -- Apply with: psql -U postgres -d pickleball -f database/schema.sql
 
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 --
 -- PostgreSQL database dump
 --
 
+\restrict bp3FSVgjwhHSLKuKxGFHShFbS8ho3oSkSccxenRXP6mpgUECgcdX9SqhjdpGBx8
 
 -- Dumped from database version 18.4
 -- Dumped by pg_dump version 18.4
@@ -21,9 +23,6 @@ SET check_function_bodies = false;
 SET xmloption = content;
 SET client_min_messages = warning;
 SET row_security = off;
-
--- Install the GiST operator classes used by the confirmed-booking overlap constraint.
-CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 
 --
 -- Name: court_booking; Type: SCHEMA; Schema: -; Owner: -
@@ -85,6 +84,9 @@ CREATE TABLE court_booking.booking_groups (
     reviewed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    reviewed_by_admin bigint,
+    reservation_reference character varying(24),
+    access_code_hash character(64),
     CONSTRAINT booking_groups_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'confirmed'::character varying, 'declined'::character varying, 'cancelled'::character varying, 'completed'::character varying])::text[]))),
     CONSTRAINT booking_groups_total_amount_check CHECK ((total_amount >= (0)::numeric))
 );
@@ -125,6 +127,7 @@ CREATE TABLE court_booking.bookings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     booking_group_id bigint,
+    reviewed_by_admin bigint,
     CONSTRAINT bookings_confirmed_requires_court CHECK ((((status)::text <> 'confirmed'::text) OR (court_id IS NOT NULL))),
     CONSTRAINT bookings_valid_period CHECK ((end_at > start_at)),
     CONSTRAINT bookings_valid_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'confirmed'::character varying, 'declined'::character varying, 'cancelled'::character varying, 'completed'::character varying])::text[])))
@@ -137,6 +140,37 @@ CREATE TABLE court_booking.bookings (
 
 ALTER TABLE court_booking.bookings ALTER COLUMN booking_id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME court_booking.bookings_booking_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: court_maintenance; Type: TABLE; Schema: court_booking; Owner: -
+--
+
+CREATE TABLE court_booking.court_maintenance (
+    maintenance_id bigint NOT NULL,
+    court_id bigint NOT NULL,
+    reason character varying(255) NOT NULL,
+    start_at timestamp with time zone NOT NULL,
+    end_at timestamp with time zone NOT NULL,
+    status character varying(20) DEFAULT 'scheduled'::character varying NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_maintenance_status CHECK (((status)::text = ANY ((ARRAY['scheduled'::character varying, 'cancelled'::character varying])::text[]))),
+    CONSTRAINT chk_maintenance_time CHECK ((end_at > start_at))
+);
+
+
+--
+-- Name: court_maintenance_maintenance_id_seq; Type: SEQUENCE; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE court_booking.court_maintenance ALTER COLUMN maintenance_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME court_booking.court_maintenance_maintenance_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -269,6 +303,8 @@ CREATE TABLE court_booking.payments (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     booking_group_id bigint,
+    reviewed_by_admin bigint,
+    reviewed_at timestamp with time zone,
     CONSTRAINT payments_booking_reference_check CHECK ((((booking_id IS NOT NULL) AND (booking_group_id IS NULL)) OR ((booking_id IS NULL) AND (booking_group_id IS NOT NULL)))),
     CONSTRAINT payments_valid_amount CHECK ((amount >= (0)::numeric)),
     CONSTRAINT payments_valid_status CHECK (((status)::text = ANY ((ARRAY['pending_verification'::character varying, 'verified'::character varying, 'rejected'::character varying, 'refunded'::character varying])::text[])))
@@ -287,6 +323,46 @@ ALTER TABLE court_booking.payments ALTER COLUMN payment_id ADD GENERATED ALWAYS 
     NO MAXVALUE
     CACHE 1
 );
+
+
+--
+-- Name: reservation_requests; Type: TABLE; Schema: court_booking; Owner: -
+--
+
+CREATE TABLE court_booking.reservation_requests (
+    request_id bigint NOT NULL,
+    booking_group_id bigint NOT NULL,
+    request_type character varying(20) NOT NULL,
+    proposed_start_at timestamp with time zone,
+    status character varying(20) DEFAULT 'pending'::character varying NOT NULL,
+    customer_note text,
+    admin_note text,
+    reviewed_by_admin bigint,
+    reviewed_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT reservation_request_proposed_time_check CHECK (((((request_type)::text = 'schedule_change'::text) AND (proposed_start_at IS NOT NULL)) OR (((request_type)::text = 'cancellation'::text) AND (proposed_start_at IS NULL)))),
+    CONSTRAINT reservation_requests_request_type_check CHECK (((request_type)::text = ANY ((ARRAY['schedule_change'::character varying, 'cancellation'::character varying])::text[]))),
+    CONSTRAINT reservation_requests_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'declined'::character varying])::text[])))
+);
+
+
+--
+-- Name: reservation_requests_request_id_seq; Type: SEQUENCE; Schema: court_booking; Owner: -
+--
+
+CREATE SEQUENCE court_booking.reservation_requests_request_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: reservation_requests_request_id_seq; Type: SEQUENCE OWNED BY; Schema: court_booking; Owner: -
+--
+
+ALTER SEQUENCE court_booking.reservation_requests_request_id_seq OWNED BY court_booking.reservation_requests.request_id;
 
 
 --
@@ -376,6 +452,13 @@ ALTER TABLE court_booking.users ALTER COLUMN user_id ADD GENERATED ALWAYS AS IDE
 
 
 --
+-- Name: reservation_requests request_id; Type: DEFAULT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.reservation_requests ALTER COLUMN request_id SET DEFAULT nextval('court_booking.reservation_requests_request_id_seq'::regclass);
+
+
+--
 -- Name: admin_users admin_users_email_key; Type: CONSTRAINT; Schema: court_booking; Owner: -
 --
 
@@ -413,6 +496,14 @@ ALTER TABLE ONLY court_booking.bookings
 
 ALTER TABLE ONLY court_booking.bookings
     ADD CONSTRAINT bookings_pkey PRIMARY KEY (booking_id);
+
+
+--
+-- Name: court_maintenance court_maintenance_pkey; Type: CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.court_maintenance
+    ADD CONSTRAINT court_maintenance_pkey PRIMARY KEY (maintenance_id);
 
 
 --
@@ -464,6 +555,14 @@ ALTER TABLE ONLY court_booking.payments
 
 
 --
+-- Name: reservation_requests reservation_requests_pkey; Type: CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.reservation_requests
+    ADD CONSTRAINT reservation_requests_pkey PRIMARY KEY (request_id);
+
+
+--
 -- Name: roles roles_pkey; Type: CONSTRAINT; Schema: court_booking; Owner: -
 --
 
@@ -512,6 +611,13 @@ ALTER TABLE ONLY court_booking.users
 
 
 --
+-- Name: idx_booking_groups_reservation_reference; Type: INDEX; Schema: court_booking; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_booking_groups_reservation_reference ON court_booking.booking_groups USING btree (reservation_reference) WHERE (reservation_reference IS NOT NULL);
+
+
+--
 -- Name: idx_bookings_booking_group; Type: INDEX; Schema: court_booking; Owner: -
 --
 
@@ -547,6 +653,13 @@ CREATE INDEX idx_bookings_status ON court_booking.bookings USING btree (status);
 
 
 --
+-- Name: idx_court_maintenance_court_time; Type: INDEX; Schema: court_booking; Owner: -
+--
+
+CREATE INDEX idx_court_maintenance_court_time ON court_booking.court_maintenance USING gist (court_id, tstzrange(start_at, end_at, '[)'::text)) WHERE ((status)::text = 'scheduled'::text);
+
+
+--
 -- Name: idx_notifications_user; Type: INDEX; Schema: court_booking; Owner: -
 --
 
@@ -568,10 +681,31 @@ CREATE UNIQUE INDEX idx_payments_booking_group_unique ON court_booking.payments 
 
 
 --
+-- Name: idx_payments_review_queue; Type: INDEX; Schema: court_booking; Owner: -
+--
+
+CREATE INDEX idx_payments_review_queue ON court_booking.payments USING btree (status, created_at) WHERE (booking_group_id IS NOT NULL);
+
+
+--
 -- Name: idx_payments_status; Type: INDEX; Schema: court_booking; Owner: -
 --
 
 CREATE INDEX idx_payments_status ON court_booking.payments USING btree (status);
+
+
+--
+-- Name: idx_reservation_requests_one_pending_per_group; Type: INDEX; Schema: court_booking; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_reservation_requests_one_pending_per_group ON court_booking.reservation_requests USING btree (booking_group_id) WHERE ((status)::text = 'pending'::text);
+
+
+--
+-- Name: idx_reservation_requests_status; Type: INDEX; Schema: court_booking; Owner: -
+--
+
+CREATE INDEX idx_reservation_requests_status ON court_booking.reservation_requests USING btree (status, created_at);
 
 
 --
@@ -587,6 +721,14 @@ CREATE INDEX idx_system_logs_user ON court_booking.system_logs USING btree (user
 
 ALTER TABLE ONLY court_booking.booking_groups
     ADD CONSTRAINT booking_groups_preferred_court_id_fkey FOREIGN KEY (preferred_court_id) REFERENCES court_booking.courts(court_id);
+
+
+--
+-- Name: booking_groups booking_groups_reviewed_by_admin_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.booking_groups
+    ADD CONSTRAINT booking_groups_reviewed_by_admin_fkey FOREIGN KEY (reviewed_by_admin) REFERENCES court_booking.admin_users(user_id) ON DELETE SET NULL;
 
 
 --
@@ -622,6 +764,14 @@ ALTER TABLE ONLY court_booking.bookings
 
 
 --
+-- Name: bookings bookings_reviewed_by_admin_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.bookings
+    ADD CONSTRAINT bookings_reviewed_by_admin_fkey FOREIGN KEY (reviewed_by_admin) REFERENCES court_booking.admin_users(user_id) ON DELETE SET NULL;
+
+
+--
 -- Name: bookings bookings_reviewed_by_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
 --
 
@@ -635,6 +785,14 @@ ALTER TABLE ONLY court_booking.bookings
 
 ALTER TABLE ONLY court_booking.court_schedules
     ADD CONSTRAINT court_schedules_court_id_fkey FOREIGN KEY (court_id) REFERENCES court_booking.courts(court_id) ON DELETE CASCADE;
+
+
+--
+-- Name: court_maintenance fk_court_maintenance_court; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.court_maintenance
+    ADD CONSTRAINT fk_court_maintenance_court FOREIGN KEY (court_id) REFERENCES court_booking.courts(court_id);
 
 
 --
@@ -678,11 +836,27 @@ ALTER TABLE ONLY court_booking.payments
 
 
 --
+-- Name: payments payments_reviewed_by_admin_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.payments
+    ADD CONSTRAINT payments_reviewed_by_admin_fkey FOREIGN KEY (reviewed_by_admin) REFERENCES court_booking.admin_users(user_id) ON DELETE SET NULL;
+
+
+--
 -- Name: payments payments_verified_by_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
 --
 
 ALTER TABLE ONLY court_booking.payments
     ADD CONSTRAINT payments_verified_by_fkey FOREIGN KEY (verified_by) REFERENCES court_booking.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: reservation_requests reservation_requests_booking_group_id_fkey; Type: FK CONSTRAINT; Schema: court_booking; Owner: -
+--
+
+ALTER TABLE ONLY court_booking.reservation_requests
+    ADD CONSTRAINT reservation_requests_booking_group_id_fkey FOREIGN KEY (booking_group_id) REFERENCES court_booking.booking_groups(booking_group_id) ON DELETE RESTRICT;
 
 
 --
@@ -704,3 +878,7 @@ ALTER TABLE ONLY court_booking.users
 --
 -- PostgreSQL database dump complete
 --
+
+\unrestrict bp3FSVgjwhHSLKuKxGFHShFbS8ho3oSkSccxenRXP6mpgUECgcdX9SqhjdpGBx8
+
+
