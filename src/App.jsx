@@ -280,7 +280,7 @@ function DateStrip({
 }
 
 // Court schedule with multiple selectable hours
-function Schedule({ courts, selection, onSelect }) {
+export function Schedule({ courts, selection, onSelect }) {
   const times = [
     ...new Set(
       courts.flatMap((court) =>
@@ -354,19 +354,23 @@ function Schedule({ courts, selection, onSelect }) {
                 selection?.courtId === court.id &&
                 selection.times.includes(time)
 
-              const status = slot.available
-                ? 'Available'
-                : slot.heldUntil
-                  ? 'Held'
-                  : 'Booked'
+              const status = slot.underMaintenance
+                ? 'Under maintenance'
+                : slot.available
+                  ? 'Available'
+                  : slot.heldUntil
+                    ? 'Held'
+                    : 'Booked'
 
               return (
                 <button
                   type="button"
                   className={
-                    status === 'Held'
-                      ? 'btn slot-button slot-held'
-                      : 'btn slot-button'
+                    slot.underMaintenance
+                      ? 'btn slot-button slot-maintenance'
+                      : status === 'Held'
+                        ? 'btn slot-button slot-held'
+                        : 'btn slot-button'
                   }
                   key={time}
                   disabled={!slot.available}
@@ -878,6 +882,10 @@ const isCourts = page === 'courts' && !checkoutOpen
                 <li>
                   <span className="status-dot" />
                   Booked
+                </li>
+                <li>
+                  <span className="status-dot status-maintenance" />
+                  Under maintenance
                 </li>
               </ul>
             </div>

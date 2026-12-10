@@ -222,12 +222,13 @@ button:focus-visible,
 .schedule-meta h3 { margin: 0 0 5px; font-size: 1rem; font-style: italic; font-weight: 650; }
 .schedule-meta p { margin: 0; color: var(--muted); font-size: .75rem; }
 
-.schedule-legend { justify-content: space-between; gap: 16px; width: min(100%, 352px); margin: 0 clamp(0px, 3.5vw, 52px) 0 0; }
+.schedule-legend { flex-wrap: wrap; justify-content: space-between; gap: 12px 16px; max-width: 100%; margin: 0 clamp(0px, 3.5vw, 52px) 0 0; }
 .schedule-legend li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .75rem; }
 .status-dot { flex: 0 0 12px; height: 12px; border: 1px solid #788278; border-radius: 50%; background: var(--closed); }
 .status-available { background: var(--open); }
 .status-selected { background: var(--ink); }
 .status-held { border-color: #8e7955; background: #3c3424; }
+.status-maintenance { border-color: #bc9964; background: #493922; }
 
 .schedule-grid { display: grid; gap: 9px; margin-top: 20px; }
 .schedule-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); align-items: center; gap: 8px; }
@@ -272,6 +273,12 @@ button:focus-visible,
   border-color: #8e7955;
   background: #3c3424;
   color: #eee2cd;
+}
+
+.slot-button.slot-maintenance:disabled {
+  border-color: #bc9964;
+  background: #493922;
+  color: #ffe0af;
 }
 
 .schedule-message { margin: 18px 0 0; padding-block: 12px 0; color: var(--muted); font-size: .875rem; }

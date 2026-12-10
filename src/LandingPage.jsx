@@ -12,8 +12,9 @@ function Stat({ value, label }) {
 export default function LandingPage({ schedule, error, dateLabel, timeRange, previewTime, price, onRetry }) {
   const slots = schedule?.flatMap((court) => court.slots.filter((slot) => slot.time === previewTime))
   const available = slots?.filter((slot) => slot.available).length
-  const booked = slots?.filter((slot) => !slot.available && !slot.heldUntil).length
-  const held = slots?.filter((slot) => !slot.available && slot.heldUntil).length
+  const booked = slots?.filter((slot) => !slot.available && !slot.heldUntil && !slot.underMaintenance).length
+  const held = slots?.filter((slot) => !slot.available && slot.heldUntil && !slot.underMaintenance).length
+  const maintenance = slots?.filter((slot) => slot.underMaintenance).length
   const indoor = schedule?.filter((court) => court.surface === 'Indoor').length
   const headline = error ? 'Your next game awaits.' : !schedule ? 'Find your next game.'
     : available ? `${available} ${available === 1 ? 'court' : 'courts'} open.` : 'Find your court.'
@@ -39,6 +40,11 @@ export default function LandingPage({ schedule, error, dateLabel, timeRange, pre
               {held > 0 ? <Stat value={held} label="Held" /> : <Stat value="1 hr" label="Session" />}
               <Stat value={price ? `${price}+` : '—'} label="From / hr" />
             </div>
+          )}
+          {!error && maintenance > 0 && (
+            <p className="landing-maintenance-note" role="status">
+              {maintenance} {maintenance === 1 ? 'court is' : 'courts are'} under maintenance for this time.
+            </p>
           )}
         </div>
       </div>
