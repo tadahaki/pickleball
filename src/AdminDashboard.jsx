@@ -1,17 +1,63 @@
-import { useCallback, useEffect, useState } from 'react'
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import './AdminDashboard.css'
 
 const TOKEN_KEY = 'pickleball_admin_token'
 
-async function apiRequest(url, { token, ...options } = {}) {
-  const headers = new Headers(options.headers || {})
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (options.body && !(options.body instanceof FormData)) {
-    headers.set('Content-Type', 'application/json')
-  }
-  const response = await fetch(url, { ...options, headers })
+const money = (value) =>
+  new Intl.NumberFormat('en-PH', {
+    style: 'currency',
+    currency: 'PHP',
+    maximumFractionDigits: 2,
+  }).format(Number(value || 0))
+
+const dateTime = (value) => {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString('en-PH', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      })
+}
+
+const dateOnly = (value) => {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString('en-PH', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })
+}
+
+const timeRange = (start, end) => {
+  if (!start || !end) return 'Schedule unavailable'
+  const options = { hour: 'numeric', minute: '2-digit' }
+  return `${new Date(start).toLocaleTimeString('en-PH', options)} – ${new Date(end).toLocaleTimeString('en-PH', options)}`
+}
+
+async function apiRequest(path, token, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      ...(options.body instanceof FormData
+        ? {}
+        : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options.headers,
+    },
+  })
+
   const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(data.message || 'The request could not be completed.')
+
+  if (!response.ok) {
+    throw new Error(data.message || `Request failed (${response.status})`)
+  }
+
   return data
 }
 
@@ -25,13 +71,13 @@ function Login({ onLogin }) {
     event.preventDefault()
     setBusy(true)
     setError('')
+
     try {
-      const data = await apiRequest('/api/admin/auth/login', {
+      const data = await apiRequest('/api/admin/auth/login', null, {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       })
-      sessionStorage.setItem(TOKEN_KEY, data.token)
-      onLogin(data.token, data.user)
+      onLogin(data)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -40,196 +86,312 @@ function Login({ onLogin }) {
   }
 
   return (
-    <main className="admin-login-wrap">
+    <main className="admin-login-page">
       <form className="admin-login-card" onSubmit={submit}>
-        <a className="admin-brand" href="/">Pickleball <span>Management</span></a>
-        <p className="admin-eyebrow">OWNER & STAFF PORTAL</p>
-        <h1>Welcome back</h1>
-        <p className="admin-muted">Sign in to manage court operations and payment settings.</p>
-        {error && <div className="admin-alert error" role="alert">{error}</div>}
-        <label>Email address
-          <input type="email" autoComplete="username" required value={email}
-            onChange={(event) => setEmail(event.target.value)} />
-        </label>
-        <label>Password
-          <input type="password" autoComplete="current-password" required value={password}
-            onChange={(event) => setPassword(event.target.value)} />
-        </label>
-        <button className="admin-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        <a className="admin-back-link" href="/">← Back to customer booking</a>
+        <div className="admin-brand-mark">P</div>
+        <p className="admin-eyebrow">PICKLEBALL COURT MANAGEMENT</p>
+        <h1>Admin Portal</h1>
+        <p className="admin-muted">Sign in to manage your facility.</p>
+
+        {error && <div className="admin-alert error">{error}</div>}
+
+        <label htmlFor="admin-email">Email address</label>
+        <input
+          id="admin-email"
+          type="email"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          placeholder="admin@example.com"
+          required
+        />
+
+        <label htmlFor="admin-password">Password</label>
+        <input
+          id="admin-password"
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="Enter your password"
+          required
+        />
+
+        <button className="admin-primary-button full-width" disabled={busy}>
+          {busy ? 'Signing in…' : 'Sign in'}
+        </button>
       </form>
     </main>
   )
 }
 
+function StatCard({ label, value, detail, icon }) {
+  return (
+    <article className="admin-stat-card">
+      <div className="admin-stat-top">
+        <span>{label}</span>
+        <span className="admin-stat-icon">{icon}</span>
+      </div>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </article>
+  )
+}
+
+function SectionHeading({ eyebrow, title, description, action }) {
+  return (
+    <div className="admin-section-heading">
+      <div>
+        {eyebrow && <p className="admin-eyebrow">{eyebrow}</p>}
+        <h2>{title}</h2>
+        {description && <p className="admin-muted">{description}</p>}
+      </div>
+      {action}
+    </div>
+  )
+}
+
+function EmptyState({ children }) {
+  return <div className="admin-empty-state">{children}</div>
+}
+
 export default function AdminDashboard() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || '')
+  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY))
   const [user, setUser] = useState(null)
-  const [loading, setLoading] = useState(Boolean(token))
+  const [loading, setLoading] = useState(true)
+  const [activePage, setActivePage] = useState('Overview')
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem('pickleball_admin_theme') || 'light',
+  )
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [qrUrl, setQrUrl] = useState('/api/payment-settings/gcash-qr/image')
-  const [qrAvailable, setQrAvailable] = useState(false)
-  const [qrFile, setQrFile] = useState(null)
-  const [qrBusy, setQrBusy] = useState(false)
-  const [staff, setStaff] = useState([])
-  const [staffBusy, setStaffBusy] = useState(false)
-  const [staffForm, setStaffForm] = useState({ fullName: '', email: '', password: '' })
+
+  const [dashboard, setDashboard] = useState(null)
+  const [customers, setCustomers] = useState([])
+  const [reports, setReports] = useState(null)
   const [payments, setPayments] = useState([])
-  const [paymentsBusy, setPaymentsBusy] = useState(false)
+  const [courts, setCourts] = useState([])
+  const [reservations, setReservations] = useState([])
+
+  const [busy, setBusy] = useState(false)
   const [paymentActionId, setPaymentActionId] = useState(null)
   const [receiptPreview, setReceiptPreview] = useState(null)
 
+  const [qrUrl, setQrUrl] = useState('')
+  const [qrFile, setQrFile] = useState(null)
+  const [qrBusy, setQrBusy] = useState(false)
+
+  const [staff, setStaff] = useState([])
+  const [staffBusy, setStaffBusy] = useState(false)
+  const [staffForm, setStaffForm] = useState({
+    fullName: '',
+    email: '',
+    password: '',
+    contactNumber: '',
+  })
+
+  const [showAdminTools, setShowAdminTools] = useState(false)
+
+  const navItems = [
+    { label: 'Overview', icon: '◫' },
+    { label: 'Reservations', icon: '▦' },
+    { label: 'Courts', icon: '▤' },
+    { label: 'Customers', icon: '♙' },
+    { label: 'Payments', icon: '₱' },
+    { label: 'Reports', icon: '▥' },
+  ]
+
   const logout = useCallback(() => {
     sessionStorage.removeItem(TOKEN_KEY)
-    setToken('')
+    setToken(null)
     setUser(null)
+    setDashboard(null)
+    setCustomers([])
+    setReports(null)
+    setPayments([])
+    setCourts([])
+    setReservations([])
   }, [])
 
-  const loadQr = useCallback(async () => {
-    try {
-      const data = await apiRequest('/api/payment-settings/gcash-qr')
-      setQrAvailable(Boolean(data.available))
-      setQrUrl(data.available ? `${data.imageUrl}?v=${Date.now()}` : '')
-    } catch (err) {
-      setError(err.message)
-    }
+  const loadDashboard = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/admin/dashboard', activeToken)
+    setDashboard(data)
+    setCourts(data.courts || [])
+    setReservations(data.upcomingReservations || [])
+  }, [])
+
+  const loadCustomers = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/admin/customers-paid', activeToken)
+    setCustomers(data.customers || [])
+  }, [])
+
+  const loadReports = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/admin/reports', activeToken)
+    setReports(data)
+  }, [])
+
+  const loadPayments = useCallback(async (activeToken) => {
+    const data = await apiRequest(
+      '/api/admin/payments?status=pending_verification',
+      activeToken,
+    )
+    setPayments(data.payments || [])
+  }, [])
+
+  const loadQr = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/payment-settings/gcash-qr', activeToken)
+    setQrUrl(data.imageUrl || '')
   }, [])
 
   const loadStaff = useCallback(async (activeToken) => {
-    if (user?.role !== 'owner') return
-    setStaffBusy(true)
-    try {
-      const data = await apiRequest('/api/admin/staff', { token: activeToken || token })
-      setStaff(data.staff)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setStaffBusy(false)
-    }
-  }, [token, user?.role])
+    const data = await apiRequest('/api/admin/staff', activeToken)
+    setStaff(data.staff || [])
+  }, [])
 
-  const loadPayments = useCallback(async (activeToken) => {
-    setPaymentsBusy(true)
+  const refreshAll = useCallback(async (activeToken) => {
+    setBusy(true)
+    setError('')
     try {
-      const data = await apiRequest('/api/admin/payments?status=pending_verification', {
-        token: activeToken || token,
-      })
-      setPayments(data.payments || [])
+      await Promise.all([
+        loadDashboard(activeToken),
+        loadCustomers(activeToken),
+        loadReports(activeToken),
+        loadPayments(activeToken),
+        loadQr(activeToken),
+      ])
+      if (user?.role === 'owner') {
+        await loadStaff(activeToken)
+      }
     } catch (err) {
       setError(err.message)
     } finally {
-      setPaymentsBusy(false)
+      setBusy(false)
     }
-  }, [token])
+  }, [loadDashboard, loadCustomers, loadReports, loadPayments, loadQr, loadStaff, user?.role])
 
   useEffect(() => {
-    let cancelled = false
+    localStorage.setItem('pickleball_admin_theme', theme)
+  }, [theme])
+
+  useEffect(() => {
     if (!token) {
       setLoading(false)
       return
     }
-    apiRequest('/api/admin/auth/me', { token })
-      .then((data) => {
+
+    let cancelled = false
+
+    async function verifySession() {
+      try {
+        const data = await apiRequest('/api/admin/auth/me', token)
+        if (cancelled) return
+        setUser(data.user)
+        setLoading(false)
+      } catch {
         if (!cancelled) {
-          setUser(data.user)
-          setError('')
+          logout()
+          setLoading(false)
         }
-      })
-      .catch(() => {
-        if (!cancelled) logout()
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => { cancelled = true }
+      }
+    }
+
+    verifySession()
+    return () => {
+      cancelled = true
+    }
   }, [token, logout])
 
   useEffect(() => {
-    loadQr()
-  }, [loadQr])
+    if (!token || !user) return
+    refreshAll(token)
+  }, [token, user, refreshAll])
 
-  useEffect(() => {
-    if (user?.role === 'owner') loadStaff(token)
-  }, [user, token, loadStaff])
-
-  useEffect(() => {
-    if (user?.role === 'owner' || user?.role === 'staff') loadPayments(token)
-  }, [user, token, loadPayments])
-
-  useEffect(() => () => {
-    if (receiptPreview?.url) URL.revokeObjectURL(receiptPreview.url)
-  }, [receiptPreview])
-
-  async function viewReceipt(payment) {
-    setError('')
-    try {
-      const response = await fetch(payment.receiptUrl, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}))
-        throw new Error(data.message || 'The payment receipt could not be opened.')
-      }
-      const blob = await response.blob()
-      const url = URL.createObjectURL(blob)
-      setReceiptPreview({ paymentId: payment.id, url })
-    } catch (err) {
-      setError(err.message)
-    }
-  }
-
-  function closeReceiptPreview() {
-    setReceiptPreview(null)
+  function handleLogin(data) {
+    const nextToken = data.token
+    sessionStorage.setItem(TOKEN_KEY, nextToken)
+    setToken(nextToken)
+    setUser(data.user)
+    setNotice('Welcome back.')
   }
 
   async function reviewPayment(payment, decision) {
-    const actionLabel = decision === 'approve' ? 'approve this payment and confirm the booking' : 'reject this payment and decline the booking'
-    if (!window.confirm(`Are you sure you want to ${actionLabel}?`)) return
+    const action = decision === 'approve' ? 'approve' : 'reject'
+    const confirmed = window.confirm(
+      `Are you sure you want to ${action} this payment?`,
+    )
+    if (!confirmed) return
+
     setPaymentActionId(payment.id)
     setError('')
     setNotice('')
+
     try {
-      const data = await apiRequest(`/api/admin/payments/${payment.id}/review`, {
-        token,
+      await apiRequest(`/api/admin/payments/${payment.id}/review`, token, {
         method: 'PATCH',
         body: JSON.stringify({ decision }),
       })
-      setNotice(data.message)
-      if (receiptPreview?.paymentId === payment.id) closeReceiptPreview()
-      await loadPayments(token)
+      setNotice(`Payment ${action}d successfully.`)
+      await Promise.all([loadPayments(token), loadDashboard(token), loadCustomers(token), loadReports(token)])
     } catch (err) {
       setError(err.message)
-      await loadPayments(token)
     } finally {
       setPaymentActionId(null)
     }
   }
 
+  async function viewReceipt(payment) {
+    try {
+      const response = await fetch(
+        `/api/admin/payments/${payment.id}/receipt`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      )
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(data.message || 'Unable to open receipt.')
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      setReceiptPreview((previous) => {
+        if (previous?.url) URL.revokeObjectURL(previous.url)
+        return { url, name: payment.customerName || 'Payment receipt' }
+      })
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   async function uploadQr(event) {
     event.preventDefault()
-    if (!qrFile) return
+    if (!qrFile) {
+      setError('Choose a QR image first.')
+      return
+    }
+    if (!['image/png', 'image/jpeg'].includes(qrFile.type)) {
+      setError('Only PNG and JPG images are supported.')
+      return
+    }
+    if (qrFile.size > 5 * 1024 * 1024) {
+      setError('The QR image must be 5 MB or smaller.')
+      return
+    }
+
     setQrBusy(true)
     setError('')
     setNotice('')
+
     try {
-      if (!['image/png', 'image/jpeg'].includes(qrFile.type)) {
-        throw new Error('Choose a PNG or JPG image.')
-      }
-      if (qrFile.size > 5 * 1024 * 1024) throw new Error('QR image must be 5 MB or smaller.')
       const image = await new Promise((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(reader.result)
-        reader.onerror = () => reject(new Error('The selected image could not be read.'))
+        reader.onerror = reject
         reader.readAsDataURL(qrFile)
       })
-      const data = await apiRequest('/api/admin/payment-settings/gcash-qr', {
-        token, method: 'PUT', body: JSON.stringify({ image }),
+
+      const data = await apiRequest('/api/admin/payment-settings/gcash-qr', token, {
+        method: 'PUT',
+        body: JSON.stringify({ image }),
       })
-      setNotice(data.message)
+      setQrUrl(data.imageUrl || '')
       setQrFile(null)
-      event.target.reset()
-      await loadQr()
+      setNotice('GCash QR code updated.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -242,13 +404,20 @@ export default function AdminDashboard() {
     setStaffBusy(true)
     setError('')
     setNotice('')
+
     try {
-      const data = await apiRequest('/api/admin/staff', {
-        token, method: 'POST', body: JSON.stringify(staffForm),
+      await apiRequest('/api/admin/staff', token, {
+        method: 'POST',
+        body: JSON.stringify(staffForm),
       })
-      setNotice(data.message)
-      setStaffForm({ fullName: '', email: '', password: '' })
+      setStaffForm({
+        fullName: '',
+        email: '',
+        password: '',
+        contactNumber: '',
+      })
       await loadStaff(token)
+      setNotice('Staff account created.')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -257,217 +426,719 @@ export default function AdminDashboard() {
   }
 
   async function changeStaffStatus(member) {
-    setError('')
-    setNotice('')
     try {
-      const data = await apiRequest(`/api/admin/staff/${member.id}/status`, {
-        token,
+      await apiRequest(`/api/admin/staff/${member.id}/status`, token, {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !member.isActive }),
       })
-      setNotice(data.message)
       await loadStaff(token)
+      setNotice(`Staff account ${member.isActive ? 'deactivated' : 'activated'}.`)
     } catch (err) {
       setError(err.message)
     }
   }
 
-  if (loading) return <div className="admin-loading">Loading management portal…</div>
-  if (!token || !user) return <Login onLogin={(nextToken, nextUser) => {
-    setToken(nextToken)
-    setUser(nextUser)
-  }} />
+  const summary = dashboard?.summary || {}
+  const weeklyRevenue = dashboard?.weeklyRevenue || []
+
+  const chartMax = Math.max(
+    1,
+    ...weeklyRevenue.map((item) => Number(item.revenue || 0)),
+  )
+
+  const reportRevenueMax = Math.max(
+    1,
+    ...(reports?.dailyRevenue || []).map((item) => Number(item.revenue || 0)),
+  )
+
+  const pendingAmount = useMemo(
+    () => payments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0),
+    [payments],
+  )
+
+  if (loading) {
+    return <div className="admin-loading-screen">Loading admin portal…</div>
+  }
+
+  if (!token || !user) {
+    return <Login onLogin={handleLogin} />
+  }
 
   return (
-    <div className="admin-shell">
-      <header className="admin-header">
-        <a className="admin-brand" href="/">Pickleball <span>Management</span></a>
-        <div className="admin-user">
-          <div><strong>{user.fullName}</strong><small>{user.role}</small></div>
-          <button className="admin-outline" onClick={logout}>Sign out</button>
+    <div className={`admin-app theme-${theme}`}>
+      <aside className="admin-sidebar">
+        <div className="admin-sidebar-brand">
+          <div className="admin-brand-mark small">P</div>
+          <div>
+            <strong>COURTLY</strong>
+            <span>ADMIN PORTAL</span>
+          </div>
         </div>
-      </header>
+
+        <div className="admin-nav-label">WORKSPACE</div>
+        <nav className="admin-sidebar-nav">
+          {navItems.map((item) => (
+            <button
+              key={item.label}
+              className={`admin-nav-item ${activePage === item.label ? 'active' : ''}`}
+              onClick={() => setActivePage(item.label)}
+            >
+              <span className="admin-nav-icon">{item.icon}</span>
+              <span>{item.label}</span>
+              {item.label === 'Payments' && payments.length > 0 && (
+                <span className="admin-nav-count">{payments.length}</span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        <div className="admin-sidebar-bottom">
+          <div className="admin-theme-label">APPEARANCE</div>
+          <div className="admin-theme-switch">
+            <button
+              className={theme === 'light' ? 'selected' : ''}
+              onClick={() => setTheme('light')}
+              aria-pressed={theme === 'light'}
+            >
+              <span>☀</span> Light
+            </button>
+            <button
+              className={theme === 'dark' ? 'selected' : ''}
+              onClick={() => setTheme('dark')}
+              aria-pressed={theme === 'dark'}
+            >
+              <span>☾</span> Dark
+            </button>
+          </div>
+        </div>
+      </aside>
 
       <main className="admin-main">
-        <div className="admin-heading">
-          <div>
-            <p className="admin-eyebrow">MANAGEMENT PORTAL</p>
-            <h1>Dashboard</h1>
-            <p className="admin-muted">Manage payment instructions and staff access.</p>
+        <header className="admin-topbar">
+          <div className="admin-breadcrumb">
+            <span>Workspace</span><span>/</span><strong>{activePage}</strong>
           </div>
-          <a className="admin-outline admin-customer-link" href="/">View customer site ↗</a>
-        </div>
-
-        {error && <div className="admin-alert error" role="alert">{error}</div>}
-        {notice && <div className="admin-alert success" role="status">{notice}</div>}
-
-        <section className="admin-panel">
-          <div className="admin-panel-title">
-            <div><p className="admin-eyebrow">PAYMENT REVIEW</p><h2>Pending payments</h2></div>
-            <div className="admin-payment-heading-actions">
-              <span className="admin-count">{payments.length} awaiting review</span>
-              <button className="admin-outline" onClick={() => loadPayments(token)} disabled={paymentsBusy}>
-                {paymentsBusy ? 'Refreshing…' : 'Refresh'}
-              </button>
-            </div>
+          <div className="admin-topbar-right">
+            <span className="admin-live-dot" />
+            <span className="admin-role">{user.role || 'Admin'}</span>
+            <span className="admin-user-avatar">
+              {(user.fullName || user.name || 'A').charAt(0).toUpperCase()}
+            </span>
+            <button className="admin-signout-button" onClick={logout}>
+              Sign out
+            </button>
           </div>
-          <p className="admin-muted">Review the GCash receipt before confirming the associated court booking. Owner and Staff can review payments.</p>
+        </header>
 
-          {paymentsBusy && payments.length === 0 ? (
-            <p className="admin-empty">Loading pending payments…</p>
-          ) : payments.length === 0 ? (
-            <p className="admin-empty">There are no pending payments to review.</p>
-          ) : (
-            <div className="admin-table-wrap">
-              <table className="admin-table admin-payments-table">
-                <thead><tr>
-                  <th>Booking</th><th>Customer</th><th>Court & schedule</th>
-                  <th>Amount</th><th>Payment</th><th>Actions</th>
-                </tr></thead>
-                <tbody>
-                  {payments.map((payment) => (
-                    <tr key={payment.id}>
-                      <td>
-                        <strong>#{payment.bookingGroupId}</strong>
-                        <small>{new Date(payment.submittedAt).toLocaleString()}</small>
-                      </td>
-                      <td>
-                        <strong>{payment.customerName}</strong>
-                        <small>{payment.contactNumber}</small>
-                        {payment.email && <small>{payment.email}</small>}
-                      </td>
-                      <td>
-                        <strong>{payment.courtName}</strong>
-                        {payment.slots.map((slot) => (
-                          <small key={slot.bookingId}>
-                            {new Date(slot.startAt).toLocaleString([], {
-                              month: 'short', day: 'numeric', year: 'numeric',
-                              hour: 'numeric', minute: '2-digit',
-                            })}
-                            {' – '}
-                            {new Date(slot.endAt).toLocaleTimeString([], {
-                              hour: 'numeric', minute: '2-digit',
-                            })}
-                          </small>
-                        ))}
-                      </td>
-                      <td><strong>₱{payment.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong></td>
-                      <td>
-                        <strong>{payment.paymentMethod}</strong>
-                        <small>Ref: {payment.referenceNumber || 'Not provided'}</small>
-                        <button className="admin-text-button admin-receipt-button"
-                          onClick={() => viewReceipt(payment)}>View receipt</button>
-                      </td>
-                      <td>
-                        <div className="admin-payment-actions">
-                          <button className="admin-approve-button"
-                            disabled={paymentActionId === payment.id}
-                            onClick={() => reviewPayment(payment, 'approve')}>
-                            {paymentActionId === payment.id ? 'Saving…' : 'Approve'}
-                          </button>
-                          <button className="admin-reject-button"
-                            disabled={paymentActionId === payment.id}
-                            onClick={() => reviewPayment(payment, 'reject')}>Reject</button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <div className="admin-page-content">
+          {(error || notice) && (
+            <div className={`admin-alert ${error ? 'error' : 'success'}`}>
+              <span>{error || notice}</span>
+              <button onClick={() => { setError(''); setNotice('') }}>×</button>
             </div>
           )}
-        </section>
 
-        {receiptPreview && (
-          <div className="admin-receipt-overlay" role="dialog" aria-modal="true"
-            aria-label="Payment receipt preview" onClick={closeReceiptPreview}>
-            <div className="admin-receipt-dialog" onClick={(event) => event.stopPropagation()}>
-              <div className="admin-panel-title">
-                <h2>Payment receipt #{receiptPreview.paymentId}</h2>
-                <button className="admin-outline" onClick={closeReceiptPreview}>Close</button>
+          {activePage === 'Overview' && (
+            <>
+              <SectionHeading
+                eyebrow="YOUR FACILITY AT A GLANCE"
+                title="Dashboard overview"
+                description="Monitor revenue, reservations, court activity, and payments."
+                action={
+                  <button
+                    className="admin-secondary-button"
+                    onClick={() => refreshAll(token)}
+                    disabled={busy}
+                  >
+                    ↻ {busy ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                }
+              />
+
+              <div className="admin-stats-grid">
+                <StatCard
+                  label="Revenue today"
+                  value={money(summary.revenueToday)}
+                  detail="Verified payments today"
+                  icon="₱"
+                />
+                <StatCard
+                  label="Reservations today"
+                  value={summary.reservationsToday ?? 0}
+                  detail="Confirmed booking groups"
+                  icon="▦"
+                />
+                <StatCard
+                  label="Peak occupancy"
+                  value={`${Number(summary.peakOccupancy || 0).toFixed(0)}%`}
+                  detail="Highest hourly court usage"
+                  icon="◷"
+                />
+                <StatCard
+                  label="Pending payments"
+                  value={summary.pendingPayments ?? payments.length}
+                  detail={`${money(pendingAmount)} awaiting review`}
+                  icon="◉"
+                />
               </div>
-              <img src={receiptPreview.url} alt={`Receipt for payment ${receiptPreview.paymentId}`} />
-            </div>
-          </div>
-        )}
 
-        <section className="admin-panel">
-          <div className="admin-panel-title">
-            <div><p className="admin-eyebrow">PAYMENT SETTINGS</p><h2>GCash QR code</h2></div>
-            <span className={`admin-status ${qrAvailable ? 'active' : 'missing'}`}>
-              {qrAvailable ? 'QR uploaded' : 'Not configured'}
-            </span>
-          </div>
-          <p className="admin-muted">Customers will see the latest image here during checkout.</p>
-          <div className="admin-qr-layout">
-            <div className="admin-qr-preview">
-              {qrAvailable
-                ? <img src={qrUrl} alt="Current GCash payment QR code" />
-                : <div className="admin-qr-empty">No GCash QR code uploaded</div>}
-            </div>
-            <form className="admin-upload-form" onSubmit={uploadQr}>
-              <label htmlFor="gcash-qr-file">Choose a new QR image</label>
-              <input id="gcash-qr-file" type="file" accept="image/png,image/jpeg"
-                onChange={(event) => setQrFile(event.target.files?.[0] || null)} />
-              <small>PNG or JPG · Maximum 5 MB</small>
-              <button className="admin-primary" disabled={!qrFile || qrBusy}>
-                {qrBusy ? 'Uploading…' : qrAvailable ? 'Replace QR code' : 'Upload QR code'}
-              </button>
-            </form>
-          </div>
-        </section>
+              <div className="admin-overview-grid">
+                <section className="admin-panel admin-revenue-panel">
+                  <div className="admin-panel-heading">
+                    <div>
+                      <h3>Revenue overview</h3>
+                      <p>Verified payments · Last 7 days</p>
+                    </div>
+                    <span className="admin-panel-tag">7 DAYS</span>
+                  </div>
 
-        {user.role === 'owner' && (
-          <section className="admin-panel">
-            <div className="admin-panel-title">
-              <div><p className="admin-eyebrow">ACCESS CONTROL</p><h2>Staff accounts</h2></div>
-              <span className="admin-count">{staff.length} account{staff.length === 1 ? '' : 's'}</span>
-            </div>
-            <form className="admin-staff-form" onSubmit={createStaff}>
-              <label>Full name
-                <input required minLength="2" maxLength="120" value={staffForm.fullName}
-                  onChange={(event) => setStaffForm({ ...staffForm, fullName: event.target.value })} />
-              </label>
-              <label>Email address
-                <input type="email" required value={staffForm.email}
-                  onChange={(event) => setStaffForm({ ...staffForm, email: event.target.value })} />
-              </label>
-              <label>Temporary password
-                <input type="password" required minLength="12" value={staffForm.password}
-                  onChange={(event) => setStaffForm({ ...staffForm, password: event.target.value })} />
-                <small>At least 12 characters. Share it securely with the staff member.</small>
-              </label>
-              <button className="admin-primary" disabled={staffBusy}>Create staff account</button>
-            </form>
+                  <div className="admin-bar-chart">
+                    {weeklyRevenue.map((item) => {
+                      const height = Math.max(
+                        3,
+                        (Number(item.revenue || 0) / chartMax) * 100,
+                      )
+                      return (
+                        <div className="admin-chart-column" key={String(item.date)}>
+                          <div className="admin-chart-value">
+                            {Number(item.revenue || 0) > 0
+                              ? money(item.revenue)
+                              : ''}
+                          </div>
+                          <div className="admin-chart-track">
+                            <div
+                              className="admin-chart-bar"
+                              style={{ height: `${height}%` }}
+                              title={money(item.revenue)}
+                            />
+                          </div>
+                          <span>{new Date(`${String(item.date).slice(0, 10)}T12:00:00`).toLocaleDateString('en-PH', { weekday: 'short' })}</span>
+                        </div>
+                      )
+                    })}
+                    {weeklyRevenue.length === 0 && (
+                      <EmptyState>No revenue records are available yet.</EmptyState>
+                    )}
+                  </div>
+                </section>
 
-            <div className="admin-table-wrap">
-              <table className="admin-table">
-                <thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Access</th></tr></thead>
-                <tbody>
-                  {staffBusy && staff.length === 0
-                    ? <tr><td colSpan="4">Loading staff…</td></tr>
-                    : staff.length === 0
-                      ? <tr><td colSpan="4">No staff accounts yet.</td></tr>
-                      : staff.map((member) => (
-                        <tr key={member.id}>
-                          <td>{member.fullName}</td>
-                          <td>{member.email}</td>
-                          <td><span className={`admin-status ${member.isActive ? 'active' : 'missing'}`}>
-                            {member.isActive ? 'Active' : 'Inactive'}
-                          </span></td>
-                          <td><button className="admin-text-button"
-                            onClick={() => changeStaffStatus(member)}>
-                            {member.isActive ? 'Deactivate' : 'Activate'}
-                          </button></td>
+                <section className="admin-panel admin-attention-panel">
+                  <div className="admin-panel-heading">
+                    <div>
+                      <h3>Needs attention</h3>
+                      <p>Items requiring review</p>
+                    </div>
+                    <span className="admin-attention-icon">!</span>
+                  </div>
+                  <div className="admin-attention-row">
+                    <div>
+                      <strong>Pending payments</strong>
+                      <span>Waiting for verification</span>
+                    </div>
+                    <strong>{payments.length}</strong>
+                  </div>
+                  <div className="admin-attention-row">
+                    <div>
+                      <strong>Amount to review</strong>
+                      <span>Submitted payment total</span>
+                    </div>
+                    <strong>{money(pendingAmount)}</strong>
+                  </div>
+                  <button
+                    className="admin-text-button"
+                    onClick={() => setActivePage('Payments')}
+                  >
+                    Review payments →
+                  </button>
+                </section>
+              </div>
+
+              <section className="admin-panel">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>Live court status</h3>
+                    <p>Current court availability</p>
+                  </div>
+                  <button className="admin-text-button" onClick={() => setActivePage('Courts')}>
+                    View courts →
+                  </button>
+                </div>
+                <div className="admin-courts-grid">
+                  {courts.map((court) => (
+                    <article className="admin-court-card" key={court.id}>
+                      <div className="admin-court-card-top">
+                        <span className="admin-court-symbol">▤</span>
+                        <span className={`admin-status-pill ${court.status}`}>
+                          {String(court.status || 'unknown').replace('_', ' ')}
+                        </span>
+                      </div>
+                      <strong>{court.name}</strong>
+                      <span>{court.type || 'Court'}</span>
+                      <small>{money(court.hourlyRate)} / hour</small>
+                      {court.currentCustomer && (
+                        <small>In use by {court.currentCustomer}</small>
+                      )}
+                      {court.currentBookingEndsAt && (
+                        <small>Ends {dateTime(court.currentBookingEndsAt)}</small>
+                      )}
+                    </article>
+                  ))}
+                  {courts.length === 0 && <EmptyState>No active courts found.</EmptyState>}
+                </div>
+              </section>
+
+              <section className="admin-panel">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>Upcoming reservations</h3>
+                    <p>Next confirmed bookings</p>
+                  </div>
+                  <button className="admin-text-button" onClick={() => setActivePage('Reservations')}>
+                    All reservations →
+                  </button>
+                </div>
+                <ReservationsTable reservations={reservations.slice(0, 6)} />
+              </section>
+            </>
+          )}
+
+          {activePage === 'Reservations' && (
+            <>
+              <SectionHeading
+                eyebrow="BOOKING MANAGEMENT"
+                title="Reservations"
+                description="Review upcoming confirmed court bookings and schedules."
+                action={
+                  <button className="admin-secondary-button" onClick={() => loadDashboard(token)}>
+                    ↻ Refresh
+                  </button>
+                }
+              />
+              <section className="admin-panel">
+                <ReservationsTable reservations={reservations} />
+              </section>
+            </>
+          )}
+
+          {activePage === 'Courts' && (
+            <>
+              <SectionHeading
+                eyebrow="FACILITY MANAGEMENT"
+                title="Courts"
+                description="Current status and hourly rates of active courts."
+                action={
+                  <button className="admin-secondary-button" onClick={() => loadDashboard(token)}>
+                    ↻ Refresh
+                  </button>
+                }
+              />
+              <div className="admin-courts-grid large">
+                {courts.map((court) => (
+                  <article className="admin-court-card" key={court.id}>
+                    <div className="admin-court-card-top">
+                      <span className="admin-court-symbol">▤</span>
+                      <span className={`admin-status-pill ${court.status}`}>
+                        {String(court.status || 'unknown').replace('_', ' ')}
+                      </span>
+                    </div>
+                    <strong>{court.name}</strong>
+                    <span>{court.type || 'Court'}</span>
+                    <small>Rate: {money(court.hourlyRate)} / hour</small>
+                    {court.currentCustomer && <small>Customer: {court.currentCustomer}</small>}
+                    {court.currentBookingEndsAt && <small>Ends: {dateTime(court.currentBookingEndsAt)}</small>}
+                  </article>
+                ))}
+                {courts.length === 0 && <EmptyState>No active courts found.</EmptyState>}
+              </div>
+            </>
+          )}
+
+          {activePage === 'Customers' && (
+            <>
+              <SectionHeading
+                eyebrow="CUSTOMER RECORDS"
+                title="Customers"
+                description="Customers with verified payments and their booking schedules."
+                action={
+                  <button className="admin-secondary-button" onClick={() => loadCustomers(token)}>
+                    ↻ Refresh
+                  </button>
+                }
+              />
+              <div className="admin-stats-grid two">
+                <StatCard label="Paid booking records" value={customers.length} detail="Verified payment entries" icon="♙" />
+                <StatCard
+                  label="Verified amount"
+                  value={money(customers.reduce((sum, item) => sum + Number(item.amount || 0), 0))}
+                  detail="Across the displayed records"
+                  icon="₱"
+                />
+              </div>
+              <section className="admin-panel">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>Customers who paid</h3>
+                    <p>Verified payment and corresponding booking schedule</p>
+                  </div>
+                  <span className="admin-panel-tag">{customers.length} RECORDS</span>
+                </div>
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        <th>Contact</th>
+                        <th>Court</th>
+                        <th>Schedule</th>
+                        <th>Amount paid</th>
+                        <th>Payment date</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {customers.map((customer, index) => (
+                        <tr key={`${customer.paymentId}-${customer.bookingId || index}`}>
+                          <td>
+                            <strong>{customer.customerName}</strong>
+                            {customer.email && <small>{customer.email}</small>}
+                          </td>
+                          <td>{customer.contactNumber || '—'}</td>
+                          <td>{customer.courtName}</td>
+                          <td>
+                            <strong>{dateOnly(customer.startAt)}</strong>
+                            <small>{timeRange(customer.startAt, customer.endAt)}</small>
+                          </td>
+                          <td className="admin-money-cell">{money(customer.amount)}</td>
+                          <td>{dateTime(customer.verifiedAt)}</td>
                         </tr>
                       ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        )}
+                    </tbody>
+                  </table>
+                  {customers.length === 0 && (
+                    <EmptyState>No verified customer payments found.</EmptyState>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+
+          {activePage === 'Payments' && (
+            <>
+              <SectionHeading
+                eyebrow="PAYMENT MANAGEMENT"
+                title="Payments"
+                description="Verify submitted payment receipts and manage payment settings."
+                action={
+                  <button className="admin-secondary-button" onClick={() => loadPayments(token)}>
+                    ↻ Refresh
+                  </button>
+                }
+              />
+              <div className="admin-stats-grid two">
+                <StatCard label="Awaiting verification" value={payments.length} detail="Pending payment submissions" icon="◉" />
+                <StatCard label="Pending amount" value={money(pendingAmount)} detail="Total awaiting review" icon="₱" />
+              </div>
+              <section className="admin-panel">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>Pending payment verification</h3>
+                    <p>Check the receipt before approving a payment.</p>
+                  </div>
+                </div>
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Customer</th>
+                        <th>Reference</th>
+                        <th>Amount</th>
+                        <th>Submitted</th>
+                        <th>Receipt</th>
+                        <th>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payments.map((payment) => (
+                        <tr key={payment.id}>
+                          <td>
+                            <strong>{payment.customerName || 'Customer'}</strong>
+                            <small>{payment.contactNumber || ''}</small>
+                          </td>
+                          <td>{payment.referenceNumber || '—'}</td>
+                          <td className="admin-money-cell">{money(payment.amount)}</td>
+                          <td>{dateTime(payment.createdAt)}</td>
+                          <td>
+                            <button className="admin-text-button" onClick={() => viewReceipt(payment)}>
+                              View receipt
+                            </button>
+                          </td>
+                          <td>
+                            <div className="admin-table-actions">
+                              <button
+                                className="admin-approve-button"
+                                disabled={paymentActionId === payment.id}
+                                onClick={() => reviewPayment(payment, 'approve')}
+                              >
+                                Approve
+                              </button>
+                              <button
+                                className="admin-reject-button"
+                                disabled={paymentActionId === payment.id}
+                                onClick={() => reviewPayment(payment, 'reject')}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {payments.length === 0 && (
+                    <EmptyState>There are no payments waiting for verification.</EmptyState>
+                  )}
+                </div>
+              </section>
+
+              <section className="admin-panel admin-tools-panel">
+                <button
+                  className="admin-tools-toggle"
+                  onClick={() => setShowAdminTools((value) => !value)}
+                >
+                  <span>
+                    <strong>Payment and account tools</strong>
+                    <small>GCash QR configuration and staff account management</small>
+                  </span>
+                  <span>{showAdminTools ? '−' : '+'}</span>
+                </button>
+
+                {showAdminTools && (
+                  <div className="admin-tools-content">
+                    <div className="admin-tool-block">
+                      <h3>GCash QR code</h3>
+                      <p className="admin-muted">Upload the QR image customers use to pay.</p>
+                      {qrUrl ? (
+                        <img className="admin-qr-preview" src={qrUrl} alt="Current GCash QR code" />
+                      ) : (
+                        <EmptyState>No GCash QR image is configured.</EmptyState>
+                      )}
+                      <form className="admin-inline-form" onSubmit={uploadQr}>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg"
+                          onChange={(event) => setQrFile(event.target.files?.[0] || null)}
+                        />
+                        <button className="admin-primary-button" disabled={qrBusy}>
+                          {qrBusy ? 'Uploading…' : 'Upload QR'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {user.role === 'owner' && (
+                      <div className="admin-tool-block">
+                        <h3>Staff accounts</h3>
+                        <form className="admin-staff-form" onSubmit={createStaff}>
+                          <input
+                            placeholder="Full name"
+                            value={staffForm.fullName}
+                            onChange={(event) => setStaffForm({ ...staffForm, fullName: event.target.value })}
+                            required
+                          />
+                          <input
+                            type="email"
+                            placeholder="Email address"
+                            value={staffForm.email}
+                            onChange={(event) => setStaffForm({ ...staffForm, email: event.target.value })}
+                            required
+                          />
+                          <input
+                            type="password"
+                            placeholder="Temporary password"
+                            value={staffForm.password}
+                            onChange={(event) => setStaffForm({ ...staffForm, password: event.target.value })}
+                            required
+                          />
+                          <input
+                            placeholder="Contact number"
+                            value={staffForm.contactNumber}
+                            onChange={(event) => setStaffForm({ ...staffForm, contactNumber: event.target.value })}
+                          />
+                          <button className="admin-primary-button" disabled={staffBusy}>
+                            {staffBusy ? 'Creating…' : 'Create staff account'}
+                          </button>
+                        </form>
+
+                        <div className="admin-staff-list">
+                          {staff.map((member) => (
+                            <div className="admin-staff-row" key={member.id}>
+                              <div>
+                                <strong>{member.fullName}</strong>
+                                <small>{member.email}</small>
+                              </div>
+                              <span className={`admin-status-pill ${member.isActive ? 'available' : 'closed'}`}>
+                                {member.isActive ? 'Active' : 'Inactive'}
+                              </span>
+                              <button
+                                className="admin-text-button"
+                                onClick={() => changeStaffStatus(member)}
+                              >
+                                {member.isActive ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {activePage === 'Reports' && (
+            <>
+              <SectionHeading
+                eyebrow="BUSINESS ANALYTICS"
+                title="Reports"
+                description="Revenue, reservation, and payment summaries for the last 30 days."
+                action={
+                  <button className="admin-secondary-button" onClick={() => loadReports(token)}>
+                    ↻ Refresh
+                  </button>
+                }
+              />
+
+              <div className="admin-stats-grid">
+                <StatCard label="Revenue (30 days)" value={money(reports?.payments?.totalRevenue)} detail="Verified payment records" icon="₱" />
+                <StatCard label="Reservations" value={reports?.reservations?.total ?? 0} detail="Booking groups created" icon="▦" />
+                <StatCard label="Confirmed" value={reports?.reservations?.confirmed ?? 0} detail="Confirmed booking groups" icon="✓" />
+                <StatCard label="Verified payments" value={reports?.payments?.verified ?? 0} detail="Payment records verified" icon="◉" />
+              </div>
+
+              <section className="admin-panel">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>Daily revenue</h3>
+                    <p>Verified payments over the last 30 days</p>
+                  </div>
+                  <span className="admin-panel-tag">30 DAYS</span>
+                </div>
+                <div className="admin-report-chart">
+                  {(reports?.dailyRevenue || []).map((item) => (
+                    <div className="admin-report-bar-column" key={String(item.date)} title={`${dateOnly(item.date)}: ${money(item.revenue)}`}>
+                      <div className="admin-report-bar-track">
+                        <div
+                          className="admin-report-bar"
+                          style={{
+                            height: `${Math.max(2, (Number(item.revenue || 0) / reportRevenueMax) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <small>{new Date(`${String(item.date).slice(0, 10)}T12:00:00`).getDate()}</small>
+                    </div>
+                  ))}
+                  {!reports?.dailyRevenue?.length && (
+                    <EmptyState>Revenue report data is not available.</EmptyState>
+                  )}
+                </div>
+              </section>
+
+              <div className="admin-overview-grid">
+                <section className="admin-panel">
+                  <h3>Reservation status</h3>
+                  <ReportMetric label="Confirmed" value={reports?.reservations?.confirmed} />
+                  <ReportMetric label="Pending" value={reports?.reservations?.pending} />
+                  <ReportMetric label="Declined" value={reports?.reservations?.declined} />
+                  <ReportMetric label="Cancelled" value={reports?.reservations?.cancelled} />
+                </section>
+                <section className="admin-panel">
+                  <h3>Payment status</h3>
+                  <ReportMetric label="Verified" value={reports?.payments?.verified} />
+                  <ReportMetric label="Pending verification" value={reports?.payments?.pending} />
+                  <ReportMetric label="Rejected" value={reports?.payments?.rejected} />
+                  <ReportMetric label="Total verified revenue" value={money(reports?.payments?.totalRevenue)} />
+                </section>
+              </div>
+            </>
+          )}
+
+          <footer className="admin-footer">
+            Pickleball Court Management System <span>•</span> Admin Portal
+          </footer>
+        </div>
       </main>
-      <footer className="admin-footer">Pickleball Court Management · Authorized personnel only</footer>
+
+      {receiptPreview && (
+        <div className="admin-modal-backdrop" onClick={() => {
+          URL.revokeObjectURL(receiptPreview.url)
+          setReceiptPreview(null)
+        }}>
+          <div className="admin-receipt-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="admin-modal-heading">
+              <div>
+                <h3>Payment receipt</h3>
+                <p>{receiptPreview.name}</p>
+              </div>
+              <button
+                className="admin-modal-close"
+                onClick={() => {
+                  URL.revokeObjectURL(receiptPreview.url)
+                  setReceiptPreview(null)
+                }}
+              >
+                ×
+              </button>
+            </div>
+            {receiptPreview.url.match(/\.pdf($|\?)/i) ? (
+              <iframe title="Payment receipt" src={receiptPreview.url} />
+            ) : (
+              <img src={receiptPreview.url} alt="Payment receipt" />
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ReservationsTable({ reservations }) {
+  return (
+    <div className="admin-table-wrap">
+      <table className="admin-table">
+        <thead>
+          <tr>
+            <th>Customer</th>
+            <th>Court</th>
+            <th>Date</th>
+            <th>Time</th>
+            <th>Amount</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {reservations.map((item) => (
+            <tr key={item.bookingId}>
+              <td><strong>{item.customerName || 'Customer'}</strong></td>
+              <td>{item.courtName || 'Court not assigned'}</td>
+              <td>{dateOnly(item.startAt)}</td>
+              <td>{timeRange(item.startAt, item.endAt)}</td>
+              <td className="admin-money-cell">{money(item.totalAmount)}</td>
+              <td><span className="admin-status-pill confirmed">Confirmed</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {reservations.length === 0 && (
+        <EmptyState>No upcoming confirmed reservations.</EmptyState>
+      )}
+    </div>
+  )
+}
+
+function ReportMetric({ label, value }) {
+  return (
+    <div className="admin-report-metric">
+      <span>{label}</span>
+      <strong>{value ?? 0}</strong>
     </div>
   )
 }

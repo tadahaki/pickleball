@@ -3,6 +3,7 @@ import CourtCheckout from './CourtCheckout.jsx'
 import SlotReservation from './SlotReservation.jsx'
 import LandingPage from './LandingPage.jsx'
 import AdminDashboard from './AdminDashboard.jsx'
+import MyReservations from './MyReservations.jsx'
 
 // Philippine venue timezone
 const venueDate = new Intl.DateTimeFormat('en-CA', {
@@ -406,11 +407,17 @@ function Schedule({ courts, selection, onSelect }) {
 }
 
 function CustomerApp() {
-  const [page, setPage] = useState(() =>
-    ['#schedule', '#calendar'].includes(window.location.hash)
-      ? 'courts'
-      : 'home'
+  const [page, setPage] = useState(() => {
+  if (window.location.hash === '#my-reservations') {
+    return 'reservations'
+  }
+
+  return ['#schedule', '#calendar', '#reserve'].includes(
+    window.location.hash
   )
+    ? 'courts'
+    : 'home'
+})
 
   const [date, setDate] = useState(firstSampleDate)
   const [weekStart, setWeekStart] = useState(firstSampleDate)
@@ -460,7 +467,8 @@ function CustomerApp() {
     selectionKey && checkoutKey === selectionKey
   )
 
-  const isHome = page === 'home' && !checkoutOpen
+const isHome = page === 'home' && !checkoutOpen
+const isCourts = page === 'courts' && !checkoutOpen
 
   const totalHours = selection?.times.length ?? 0
 
@@ -484,13 +492,15 @@ function CustomerApp() {
 
   useEffect(() => {
     function changePage() {
-      setPage(
-        ['#schedule', '#calendar', '#reserve'].includes(
-          window.location.hash
-        )
-          ? 'courts'
-          : 'home'
-      )
+     if (window.location.hash === '#my-reservations') {
+        setPage('reservations')
+      } else if (
+        ['#schedule', '#calendar', '#reserve'].includes(window.location.hash)
+      ) {
+        setPage('courts')
+      } else {
+        setPage('home')
+      }
     }
 
     window.addEventListener('hashchange', changePage)
@@ -611,16 +621,23 @@ function CustomerApp() {
   }
 
   function followScheduleLink(event) {
-    if (checkoutOpen) {
-      event.preventDefault()
+  if (checkoutOpen) {
+    event.preventDefault()
 
-      const hash = event.currentTarget.hash
+    const hash = event.currentTarget.hash
 
-      window.history.pushState(null, '', hash)
-      setCheckoutKey(null)
-      setPage(hash === '#top' ? 'home' : 'courts')
+    window.history.pushState(null, '', hash)
+    setCheckoutKey(null)
+
+    if (hash === '#top') {
+      setPage('home')
+    } else if (hash === '#my-reservations') {
+      setPage('reservations')
+    } else {
+      setPage('courts')
     }
   }
+}
 
   const previewTime =
     selection?.times[0] ??
@@ -696,6 +713,13 @@ function CustomerApp() {
           >
             Courts
           </a>
+          <a
+            href="#my-reservations"
+            onClick={followScheduleLink}
+            aria-current={page === 'reservations' ? 'page' : undefined}
+          >
+            My Reservations
+          </a>
         </nav>
 
         <a
@@ -725,7 +749,9 @@ function CustomerApp() {
             onRetry={retry}
           />
         )}
-
+          {page === 'reservations' && !checkoutOpen && (
+            <MyReservations />
+          )}
         {checkoutOpen && session && (
           <CourtCheckout
             key={selectionKey}
@@ -735,7 +761,7 @@ function CustomerApp() {
           />
         )}
 
-        <div hidden={checkoutOpen || isHome}>
+        <div hidden={checkoutOpen || !isCourts}>
           <section
             className="hero"
             aria-labelledby="page-title"
@@ -889,7 +915,7 @@ function CustomerApp() {
         </div>
       </main>
 
-      {!checkoutOpen && !isHome && (
+      {!checkoutOpen && isCourts && (
         <footer className="site-footer">
           {selection
             ? 'Select more available hours, or click a selected hour to remove it.'
