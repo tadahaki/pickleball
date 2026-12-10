@@ -227,6 +227,7 @@ app.get('/api/availability', async (request, response) => {
           slots.push({
             time: formatTime(startMinutes),
             available: !isBooked && !isUnderMaintenance,
+            underMaintenance: isUnderMaintenance,
           })
         }
       }

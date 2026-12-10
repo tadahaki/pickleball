@@ -56,16 +56,24 @@ The schema creates `court_booking` and the tables used by the application.
 It also installs `btree_gist`, which is required by the confirmed-booking
 overlap constraint.
 
-### 4. Apply admin payment-review metadata and seed lookup data
+### 4. Apply migrations and seed lookup data
 
 ```powershell
 psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/001_admin_payment_review.sql
 
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/002_reservation_access.sql
+
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/003_court_maintenance.sql
+
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/004_maintenance_completion.sql
+
 psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/seed.sql
 ```
 
-The migration adds admin-specific review references while preserving the
-existing `users` and `admin_users` account separation. The seed inserts only
+The migrations add admin-specific review references and the reservation
+reference/access-code hash used by booking creation and customer lookup,
+while preserving the existing `users` and `admin_users` account separation.
+The seed inserts only
 the Owner/Staff role lookup values. It intentionally does not invent venue
 courts or schedules.
 
@@ -92,6 +100,17 @@ Never commit `.env`. Commit `.env.example` only after confirming it contains
 placeholders, not real credentials.
 
 ### 6. Add venue-specific court configuration
+
+For local development, you can load four sample courts and their daily
+06:00–22:00 schedules:
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/seed_courts.sql
+```
+
+The sample has two indoor courts at PHP 300/hour and two outdoor courts at
+PHP 250/hour. Edit the file before importing to match your venue. Rerunning
+it adds missing courts and schedules without updating existing values.
 
 The schema backup intentionally contains no table records. To reproduce the
 current venue's court names, rates, and weekly schedules without copying
@@ -144,6 +163,28 @@ psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f databa
 
 This migration adds nullable admin-review columns and an index; it does not
 drop tables or delete existing records.
+
+Also apply the reservation-access migration before creating new bookings:
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/002_reservation_access.sql
+```
+
+It is safe to rerun and preserves existing bookings. Older bookings retain
+null lookup credentials; new bookings receive a reference and access-code hash.
+This migration is not applied automatically by server startup.
+
+Apply the maintenance migration before loading availability on an older database:
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/003_court_maintenance.sql
+```
+
+It creates the `court_booking.court_maintenance` table and its overlap-query
+index if missing, preserving existing records. It is safe to rerun, including
+after restoring the canonical schema, and is not applied automatically at startup.
+Without this table, `/api/availability` returns HTTP 503 and the API logs
+`relation "court_booking.court_maintenance" does not exist`.
 
 ## Admin portal and payment review
 

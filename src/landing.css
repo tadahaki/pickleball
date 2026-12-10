@@ -23,6 +23,7 @@
 .landing-button:hover { color: #151917; background: #e3ecdf; transform: translateY(-2px); }
 .landing-button svg { width: 18px; height: 18px; flex-shrink: 0; }
 .landing-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding-top: 18px; }
+.landing-maintenance-note { margin: 16px 0 0; color: #ffe0af; font-size: .875rem; }
 .landing-stat { position: relative; display: grid; justify-items: center; gap: 4px; font-style: italic; }
 .landing-stat + .landing-stat::before { content: ''; position: absolute; width: 1px; height: 14px; left: 0; top: 20px; background: rgb(255 255 255 / 35%); }
 .landing-stat strong { font-size: 1.45rem; font-weight: 650; line-height: 1.35; }

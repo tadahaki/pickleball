@@ -784,6 +784,8 @@ button {
 .admin-maintenance-time-heading { margin-top: 28px; }
 .admin-maintenance-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .admin-maintenance-dates .admin-court-field { min-width: 0; margin-bottom: 0; }
+.admin-maintenance-datetime { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.admin-maintenance-datetime legend { float: none; width: auto; margin-bottom: 12px; font-size: 13px; font-weight: 650; }
 .admin-maintenance-dates input[aria-invalid="true"] { border-color: var(--red); }
 .admin-maintenance-range-error { margin: 12px 0 0; color: var(--red); font-size: 12px; line-height: 1.6; }
 .admin-maintenance-empty { padding: 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--green-soft); color: var(--green-dark); font-size: 13px; }
@@ -812,6 +814,15 @@ button {
 .admin-maintenance-item button { flex-shrink: 0; min-height: 44px; }
 .admin-maintenance-item .admin-status-pill { margin-top: 3px; }
 .admin-maintenance-item .admin-status-pill.scheduled { background: var(--green-soft); color: var(--green-dark); }
+.admin-maintenance-item .admin-status-pill.completed { background: var(--green-soft); color: var(--green-dark); }
+.admin-maintenance-item > div:first-child { flex: 1; }
+.admin-maintenance-item > .admin-maintenance-controls { flex: 1; align-items: stretch; }
+.admin-maintenance-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-maintenance-extension { width: 100%; margin-top: 12px; }
+.admin-maintenance-extension fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; padding: 0; border: 0; }
+.admin-maintenance-extension legend { float: none; margin-bottom: 12px; font-size: 13px; font-weight: 650; }
+.admin-maintenance-extension .admin-court-field { margin: 0; }
+.admin-maintenance-extension small, .admin-maintenance-extension .admin-maintenance-actions { grid-column: 1 / -1; }
 
 @media (max-width: 1100px) {
   .admin-maintenance-layout { grid-template-columns: minmax(0, 1fr); }

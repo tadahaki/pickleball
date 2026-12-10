@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './AdminDashboard.css'
 import AdminCourtForm from './AdminCourtForm.jsx'
-import AdminMaintenanceForm, { maintenanceDate, maintenanceDateLabel } from './AdminMaintenanceForm.jsx'
+import AdminMaintenanceForm, { maintenanceDate } from './AdminMaintenanceForm.jsx'
+import AdminMaintenanceRecord from './AdminMaintenanceRecord.jsx'
 
 const TOKEN_KEY = 'pickleball_admin_token'
 
@@ -344,22 +345,20 @@ export default function AdminDashboard() {
     }
   }
 
-  const cancelMaintenance = async (maintenanceId) => {
+  const changeMaintenance = async (maintenanceId, action, body) => {
     setError('')
     setNotice('')
 
-    try {
-      const data = await apiRequest(
-        `/api/admin/maintenance/${maintenanceId}/cancel`,
-        token,
-        { method: 'PATCH' },
-      )
+    const data = await apiRequest(
+      `/api/admin/maintenance/${maintenanceId}/${action}`,
+      token,
+      { method: 'PATCH', ...(body ? { body: JSON.stringify(body) } : {}) },
+    )
 
-      await loadMaintenance(token)
-      setNotice(data.message || 'Maintenance cancelled.')
-    } catch (err) {
-      setError(err.message)
-    }
+    setNotice(data.message || 'Maintenance updated.')
+    await Promise.all([loadMaintenance(token), loadDashboard(token)]).catch(() => {
+      setError('Maintenance was updated, but the records could not refresh. Use Refresh to reload them.')
+    })
   }
 
   const loadCustomers = useCallback(async (activeToken) => {
@@ -1005,34 +1004,11 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                 ) : (
                   <div className="admin-maintenance-list">
                     {maintenanceRecords.map((record) => (
-                      <article
-                        className="admin-maintenance-item"
+                      <AdminMaintenanceRecord
                         key={record.id ?? record.maintenance_id}
-                      >
-                        <div>
-                          <strong>
-                            {record.courtName ?? record.court_name ?? 'Court'}
-                          </strong>
-                          <p>{record.reason}</p>
-                          <small>
-                            {maintenanceDateLabel(record.startAt ?? record.start_at)} –{' '}
-                            {maintenanceDateLabel(record.endAt ?? record.end_at)}
-                          </small>
-                          <span className={`admin-status-pill ${record.status}`}>{record.status}</span>
-                        </div>
-
-                        {record.status === 'scheduled' && (
-                          <button
-                            className="admin-secondary-button"
-                            type="button"
-                            onClick={() =>
-                              cancelMaintenance(record.id ?? record.maintenance_id)
-                            }
-                          >
-                            Cancel maintenance
-                          </button>
-                        )}
-                      </article>
+                        record={record}
+                        onAction={changeMaintenance}
+                      />
                     ))}
                   </div>
                 )}

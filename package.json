@@ -11,6 +11,7 @@
     "dev:api": "node --env-file-if-exists=.env --watch server/index.js",
     "dev:web": "vite",
     "build": "vite build",
+    "test:maintenance": "node --env-file-if-exists=.env --test tests/maintenance.test.js",
     "start": "node --env-file-if-exists=.env server/index.js"
   },
   "dependencies": {

@@ -15,8 +15,8 @@ export default function AdminMaintenanceForm({ courts, form, setForm, busy, feed
   const selectedCourt = activeCourts.find((court) => String(court.id ?? court.court_id) === form.courtId)
   const start = maintenanceDate(form.startAt)
   const end = maintenanceDate(form.endAt)
-  const hasDates = Boolean(form.startAt && form.endAt)
-  const validRange = hasDates && Number.isFinite(+start) && Number.isFinite(+end) && end > start
+  const hasDates = Number.isFinite(+start) && Number.isFinite(+end)
+  const validRange = hasDates && end > start
   const invalidRange = hasDates && !validRange
   const minutes = validRange ? Math.round((end - start) / 60000) : 0
   const days = Math.floor(minutes / 1440)
@@ -30,6 +30,15 @@ export default function AdminMaintenanceForm({ courts, form, setForm, busy, feed
 
   function update(field, value) {
     setForm((previous) => ({ ...previous, [field]: value }))
+  }
+
+  function updateDateTime(field, part, value) {
+    setForm((previous) => {
+      const [date = '', time = ''] = previous[field].split('T')
+      const nextDate = part === 'date' ? value : date
+      const nextTime = part === 'time' ? value : time
+      return { ...previous, [field]: nextDate || nextTime ? `${nextDate}T${nextTime}` : '' }
+    })
   }
 
   return (
@@ -98,18 +107,34 @@ export default function AdminMaintenanceForm({ courts, form, setForm, busy, feed
                 </div>
               </div>
               <div className="admin-maintenance-dates">
-                <label className="admin-court-field" htmlFor="maintenance-start">
-                  Starts
-                  <input id="maintenance-start" type="datetime-local" required value={form.startAt}
-                    onChange={(event) => update('startAt', event.target.value)} />
-                </label>
-                <label className="admin-court-field" htmlFor="maintenance-end">
-                  Ends
-                  <input id="maintenance-end" type="datetime-local" required value={form.endAt}
-                    min={form.startAt || undefined} aria-invalid={invalidRange || undefined}
-                    aria-describedby={invalidRange ? 'maintenance-range-error' : undefined}
-                    onChange={(event) => update('endAt', event.target.value)} />
-                </label>
+                {[
+                  { field: 'startAt', id: 'start', title: 'Starts' },
+                  { field: 'endAt', id: 'end', title: 'Ends' },
+                ].map(({ field, id, title }) => {
+                  const [date = '', time = ''] = form[field].split('T')
+                  return (
+                    <fieldset className="admin-maintenance-datetime" key={field}>
+                      <legend>{title}</legend>
+                      <label className="admin-court-field" htmlFor={`maintenance-${id}-date`}>
+                        Date
+                        <input id={`maintenance-${id}-date`} type="date" required value={date}
+                          aria-label={`${title} date`}
+                          min={id === 'end' ? form.startAt.split('T')[0] || undefined : undefined}
+                          aria-invalid={id === 'end' && invalidRange || undefined}
+                          aria-describedby={id === 'end' && invalidRange ? 'maintenance-range-error' : undefined}
+                          onChange={(event) => updateDateTime(field, 'date', event.target.value)} />
+                      </label>
+                      <label className="admin-court-field" htmlFor={`maintenance-${id}-time`}>
+                        Time
+                        <input id={`maintenance-${id}-time`} type="time" required value={time}
+                          aria-label={`${title} time`}
+                          aria-invalid={id === 'end' && invalidRange || undefined}
+                          aria-describedby={id === 'end' && invalidRange ? 'maintenance-range-error' : undefined}
+                          onChange={(event) => updateDateTime(field, 'time', event.target.value)} />
+                      </label>
+                    </fieldset>
+                  )
+                })}
               </div>
               {invalidRange && <p className="admin-maintenance-range-error" id="maintenance-range-error" role="status">
                 The end must be later than the start. Choose a later date or time.
@@ -121,8 +146,8 @@ export default function AdminMaintenanceForm({ courts, form, setForm, busy, feed
               <h4 id="maintenance-summary-title">{selectedCourt?.name ?? selectedCourt?.court_name ?? 'Choose your court'}</h4>
               <p>{selectedCourt ? 'Review the planned closure before scheduling.' : 'Your selected court and maintenance window will appear here.'}</p>
               <dl className="admin-maintenance-timeline">
-                <div><dt>Starts</dt><dd>{form.startAt ? maintenanceDateLabel(start) : 'Select a start date and time'}</dd></div>
-                <div><dt>Ends</dt><dd>{form.endAt ? maintenanceDateLabel(end) : 'Select an end date and time'}</dd></div>
+                <div><dt>Starts</dt><dd>{Number.isFinite(+start) ? maintenanceDateLabel(start) : 'Select a start date and time'}</dd></div>
+                <div><dt>Ends</dt><dd>{Number.isFinite(+end) ? maintenanceDateLabel(end) : 'Select an end date and time'}</dd></div>
               </dl>
               <div className="admin-maintenance-duration">
                 <span>Total downtime</span>

@@ -1648,6 +1648,7 @@ router.get('/admin/maintenance', requireAuth, activeUser, async (_request, respo
         m.start_at,
         m.end_at,
         m.status,
+        m.completed_at,
         m.created_at
       FROM court_booking.court_maintenance m
       JOIN court_booking.courts c
@@ -1664,6 +1665,7 @@ router.get('/admin/maintenance', requireAuth, activeUser, async (_request, respo
         startAt: row.start_at,
         endAt: row.end_at,
         status: row.status,
+        completedAt: row.completed_at,
         createdAt: row.created_at,
       })),
     })
@@ -1722,6 +1724,90 @@ router.post('/admin/maintenance', requireAuth, activeUser, async (request, respo
   } catch (error) {
     console.error('Maintenance creation failed:', error.message)
     response.status(500).json({ message: 'Maintenance could not be scheduled.' })
+  }
+})
+
+// Completion releases the closure immediately while preserving the planned window.
+router.patch('/admin/maintenance/:id/complete', requireAuth, activeUser, async (request, response) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return response.status(400).json({ message: 'Invalid maintenance record.' })
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE court_booking.court_maintenance
+       SET status = 'completed', completed_at = NOW()
+       WHERE maintenance_id = $1 AND status = 'scheduled'
+       RETURNING maintenance_id`,
+      [id]
+    )
+    if (!result.rows.length) {
+      return response.status(409).json({ message: 'This maintenance is no longer scheduled. Refresh the records.' })
+    }
+    response.json({ message: 'Maintenance completed. The maintenance block has been released.' })
+  } catch (error) {
+    console.error('Maintenance completion failed:', error.message)
+    response.status(500).json({ message: 'Maintenance could not be completed.' })
+  }
+})
+
+router.patch('/admin/maintenance/:id/extend', requireAuth, activeUser, async (request, response) => {
+  const id = Number(request.params.id)
+  const end = new Date(request.body?.endAt)
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return response.status(400).json({ message: 'Invalid maintenance record.' })
+  }
+  if (typeof request.body?.endAt !== 'string' || !Number.isFinite(+end)) {
+    return response.status(400).json({ message: 'Choose a valid new end date and time.' })
+  }
+
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    // Court locking also serializes this change with customer booking creation.
+    const court = await client.query(
+      `SELECT c.court_id FROM court_booking.courts c
+       JOIN court_booking.court_maintenance m ON m.court_id = c.court_id
+       WHERE m.maintenance_id = $1 FOR UPDATE OF c`, [id]
+    )
+    const result = await client.query(
+      `SELECT court_id, end_at, status, ($2::timestamptz > NOW()) AS future_end
+       FROM court_booking.court_maintenance WHERE maintenance_id = $1 FOR UPDATE`,
+      [id, end.toISOString()]
+    )
+    const record = result.rows[0]
+    if (!court.rows.length || !record || record.status !== 'scheduled') {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ message: 'Only scheduled maintenance can be extended. Refresh the records.' })
+    }
+    if (!record.future_end || end <= new Date(record.end_at)) {
+      await client.query('ROLLBACK')
+      return response.status(400).json({ message: 'The new end must be later than the current end and in the future.' })
+    }
+    const conflicts = await client.query(
+      `SELECT booking_id FROM court_booking.bookings
+       WHERE court_id = $1 AND status = 'confirmed'
+         AND start_at < $3 AND end_at > $2 LIMIT 1`,
+      [record.court_id, record.end_at, end.toISOString()]
+    )
+    if (conflicts.rows.length) {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ message: 'The extension overlaps a confirmed booking. Choose another end time or reschedule that booking first.' })
+    }
+    await client.query(
+      `UPDATE court_booking.court_maintenance SET end_at = $2 WHERE maintenance_id = $1`,
+      [id, end.toISOString()]
+    )
+    await client.query('COMMIT')
+    response.json({ message: 'Maintenance extended successfully.' })
+  } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(() => {})
+    console.error('Maintenance extension failed:', error.message)
+    response.status(500).json({ message: 'Maintenance could not be extended.' })
+  } finally {
+    client?.release()
   }
 })
 
