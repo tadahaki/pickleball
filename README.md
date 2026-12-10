@@ -1,49 +1,190 @@
-# Pickleball court availability
+# Pickleball Court Booking System
 
-Choose a date and court to see one-hour slots. Select an available slot to review its court, date, time, and price. Players with a Supabase Auth account can confirm a 10-minute hold. The React app reads schedules and requests holds through Express.
+React + Vite frontend, Express API, and PostgreSQL 18 database.
 
-## Connect and run
+The PostgreSQL schema in `database/schema.sql` was exported from the working
+`pickleball` database. It contains table definitions, keys, constraints,
+indexes, identity sequences, and schema objects only; it does not contain
+customer accounts, bookings, payments, or admin credentials.
 
-1. For a new project, run [`supabase/setup.sql`](supabase/setup.sql) in the project's SQL Editor. If your availability page already works, start at step 2.
-2. In the same project's SQL Editor, run the full contents of [the slot holds migration](supabase/migrations/20261207000000_court_slot_holds.sql) once. It adds the hold table and updates the availability RPC in a single transaction.
-3. If `.env` is missing, use PowerShell to copy the template.
+## Requirements
 
-   ```powershell
-   Copy-Item .env.example .env
-   ```
+- Node.js 20.19+ or 22.12+
+- PostgreSQL 18 (the source database is PostgreSQL 18.4)
+- `psql` command-line tools available in PowerShell
 
-   Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` in `.env` using the project's Connect dialog. The server shares the publishable key with the browser for sign-in and verifies the player's access token before requesting a hold. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+## First-time local setup
 
-4. With Node.js 22.12 or later, install the dependencies and start Vite and Express.
+### 1. Clone and install
 
-   ```powershell
-   npm ci
-   npm run dev
-   ```
+```powershell
+git clone YOUR_REPOSITORY_URL
+cd pickleball
+npm ci
+```
 
-   Open `http://localhost:5173`. For the built app, run `npm run build` followed by `npm start` and open `http://localhost:3001`.
+### 2. Create a local PostgreSQL database
 
-## Try the sample schedule
+Create the database once:
 
-The homepage follows the supplied landing-page design, with live availability for the sample date, November 10, 2026, at 10 AM. Its date label identifies the sample date rather than calling it today. Court counts and starting prices come from the availability API. The featured card offers a court session; gear packages are not configured in the booking system.
+```powershell
+createdb -U postgres pickleball
+```
 
-Select **Courts**, **Book**, **View all slots**, or **Book a court** to open the schedule. **Home** returns to the landing page. **All courts** shows Courts 01–04, and the court filter narrows the schedule to one court. Each court has eight one-hour slots, starting at 8 AM through 3 PM. Slots outside the available times below show as **Booked**.
+If `createdb` is not on PATH, use `psql`:
 
-| Court | Available on Tue, Nov 10, 2026 | Available on Wed, Nov 11, 2026 |
-| --- | --- | --- |
-| Court 01 | 8 AM, 11 AM, noon, 2 PM, 3 PM | 9 AM, 10 AM, 1 PM, 3 PM |
-| Court 02 | 9 AM, 10 AM, 11 AM, 2 PM, 3 PM | 8 AM, 10 AM, noon, 1 PM |
-| Court 03 | 8 AM, 10 AM, noon, 1 PM, 3 PM | 9 AM, 11 AM, 2 PM |
-| Court 04 | 10 AM, 11 AM, 1 PM, 2 PM | 8 AM, 9 AM, noon, 3 PM |
+```powershell
+psql -U postgres -d postgres
+```
 
-Select **10 AM** for **Court 02** on November 10 to see the selected slot highlighted and the reservation card below the schedule. The card shows the court, surface, date, one-hour time range, and price. The availability summary counts courts open at 10 AM. Booked and held slots are disabled. November 12 shows the empty schedule state.
+Then run:
 
-Select **Reserve this court** to open checkout. The details and receipt picker are available as a preview. The sample GCash QR has no payment destination, and payment proof submission is disabled. Use **Back** or **Change** to return to the selected slot on the schedule.
+```sql
+CREATE DATABASE pickleball;
+\q
+```
 
-To try a hold, use an existing Supabase Auth email/password account. In checkout, select **Place a 10-minute hold**, sign in if prompted, then select **Confirm 10-minute hold**. The confirmation shows the expiry in Philippine time. The schedule refreshes automatically, and the slot becomes available when the hold expires.
+### 3. Restore the canonical schema
 
-## Background image
+From the project root:
 
-[`src/assets/pickleball-court.webp`](src/assets/pickleball-court.webp) was generated with the built-in ImageGen tool using this prompt:
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/schema.sql
+```
 
-> Generate only a photographic background plate for a pickleball court website, with the attached user screenshot as a reference for photo composition only. No interface, text, numbers, overlays, marks, or logos. Landscape about 7:5. Low ground-level outdoor pickleball court photograph at dusk. One realistic matte black carbon-fiber pickleball paddle with a narrow warm grey edge and black wrapped grip leans against the net or dark post, its face centered at x=60%, y=65%, its handle rising diagonally into upper center-right. One deep mustard-yellow perforated pickleball just to the left of the paddle at x=40%, y=80%. A white painted court stripe runs across near the lower fifth. Black pickleball net and top tape recede from high upper right into center-left, against a charcoal green dusk sky. Dim natural cinematic lighting, quiet subtles textures, deep charcoal and forest tones, small hints of warm sunset at far left. Leave negative space, especially top-left quadrant, and make it read clearly underneath an additional dark web overlay. Crop with the paddle and ball fully in the central lower half. Photorealistic sports editorial photography.
+The schema creates `court_booking` and the tables used by the application.
+It also installs `btree_gist`, which is required by the confirmed-booking
+overlap constraint.
+
+### 4. Apply admin payment-review metadata and seed lookup data
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/001_admin_payment_review.sql
+
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/seed.sql
+```
+
+The migration adds admin-specific review references while preserving the
+existing `users` and `admin_users` account separation. The seed inserts only
+the Owner/Staff role lookup values. It intentionally does not invent venue
+courts or schedules.
+
+### 5. Configure local environment variables
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edit `.env` and set your own PostgreSQL password, JWT secret, and initial
+Owner credentials.
+
+Generate a strong JWT secret:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
+
+Use a unique Owner email and a password of at least 12 characters. The server
+creates the initial Owner only if no Owner account exists. Changing `.env`
+later does not reset an existing Owner password.
+
+Never commit `.env`. Commit `.env.example` only after confirming it contains
+placeholders, not real credentials.
+
+### 6. Add venue-specific court configuration
+
+The schema backup intentionally contains no table records. To reproduce the
+current venue's court names, rates, and weekly schedules without copying
+customer data, export only those configuration tables from the source
+database:
+
+```powershell
+pg_dump -h 127.0.0.1 -p 5432 -U postgres -d pickleball --data-only --column-inserts --no-owner --no-privileges --table=court_booking.courts --table=court_booking.court_schedules -f database/venue_seed.sql
+```
+
+Review `database/venue_seed.sql` before committing it. It should contain only
+court and schedule configuration. Teammates can then run:
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/venue_seed.sql
+```
+
+Do not export customer, booking, payment, or admin-user rows into the shared
+repository.
+
+### 7. Start the application
+
+```powershell
+npm run dev
+```
+
+- Customer application: http://localhost:5173/
+- Owner/Staff portal: http://localhost:5173/admin
+- Express API: http://localhost:3001
+
+For production build:
+
+```powershell
+npm run build
+npm start
+```
+
+Then open http://localhost:3001.
+
+## Updating an existing local database
+
+If your local `pickleball` database already exists and contains bookings or
+payments, **do not run `database/schema.sql` again**. The server's startup
+initialization applies the admin-review columns idempotently. You can also
+apply the migration explicitly:
+
+```powershell
+psql -h 127.0.0.1 -p 5432 -U postgres -d pickleball -v ON_ERROR_STOP=1 -f database/migrations/001_admin_payment_review.sql
+```
+
+This migration adds nullable admin-review columns and an index; it does not
+drop tables or delete existing records.
+
+## Admin portal and payment review
+
+- Owner and Staff accounts are stored in `court_booking.admin_users`.
+- Customer/application accounts remain in `court_booking.users`.
+- The Owner can create and deactivate Staff accounts.
+- Both Owner and Staff can view pending GCash payments, view uploaded receipts,
+  and approve or reject payments.
+- Approving a payment marks the payment verified and confirms the booking
+  group and its pending booking slots in one database transaction.
+- Rejecting a payment marks the payment rejected and declines its booking group
+  and pending slots in one database transaction.
+- A confirmed-booking overlap constraint prevents approval if the requested
+  court/time conflicts with an existing confirmed booking.
+- Admin review is recorded in admin-specific `reviewed_by_admin` columns.
+  Existing user-based `verified_by` and `reviewed_by` foreign keys are retained.
+
+## Uploaded files and backups
+
+Payment receipts and GCash QR images are stored under `server/uploads/`.
+That folder is ignored by Git because receipts may contain customer payment
+information. Each local environment has its own upload files. A teammate
+setting up a fresh copy must upload the venue's GCash QR again.
+
+For a shared live deployment, use shared durable file storage for receipts
+and QR images; a local `server/uploads` folder is not shared across computers.
+
+## Updating the database schema
+
+When changing the database structure, create a new numbered SQL migration in
+`database/migrations/`. Do not replace the schema or drop tables on a working
+database just to apply a feature update.
+
+Before making structural changes to a database with real records, take a
+backup and test the migration on a separate local database first.
+
+## Security checklist
+
+- Never commit `.env`, database passwords, JWT secrets, or owner passwords.
+- Never commit `server/uploads/` or payment receipts.
+- Use a different JWT secret and local database password for each developer.
+- Rotate credentials if they were ever committed to a shared or public Git
+  repository. Removing a secret in a later commit does not erase it from Git
+  history.
