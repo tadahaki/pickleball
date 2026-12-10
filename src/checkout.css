@@ -170,3 +170,144 @@
 .checkout-confirmation h2 { margin: 0; }
 .checkout-confirmation > p { margin: 0; color: var(--muted); }
 .checkout-confirmation .reservation-button { justify-self: start; }
+
+.reservation-access {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.reservation-access h3,
+.reservation-access p {
+  margin: 0;
+}
+
+.reservation-credential {
+  display: grid;
+  gap: 7px;
+}
+
+.reservation-credential label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.reservation-credential-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-color, #dce5dd);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.reservation-credential-value strong {
+  font-family: monospace;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+.my-reservations {
+  width: min(1100px, calc(100% - 32px));
+  margin: 48px auto;
+}
+
+.my-reservations-heading {
+  margin-bottom: 28px;
+}
+
+.my-reservations-heading h1 {
+  margin-bottom: 10px;
+}
+
+.my-reservations-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.8fr) minmax(320px, 1.2fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.reservation-lookup-form,
+.reservation-result {
+  display: grid;
+  gap: 18px;
+}
+
+.reservation-lookup-form h2,
+.reservation-result h2,
+.reservation-result h3 {
+  margin: 0;
+}
+
+.reservation-result-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.reservation-status,
+.reservation-slot > span {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.reservation-slots,
+.reservation-payment {
+  display: grid;
+  gap: 12px;
+}
+
+.reservation-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid var(--border-color, #dce5dd);
+  border-radius: 10px;
+}
+
+.reservation-slot p {
+  margin: 5px 0 0;
+}
+
+@media (max-width: 760px) {
+  .my-reservations-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .my-reservations {
+    margin: 28px auto;
+  }
+}
+.reservation-reschedule {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border-color, #dce5dd);
+  border-radius: 12px;
+}
+
+.reservation-reschedule h3,
+.reservation-reschedule p {
+  margin: 0;
+}
+
+.reservation-reschedule form {
+  display: grid;
+  gap: 14px;
+}
+
+.reservation-reschedule textarea {
+  resize: vertical;
+}
+
+.reservation-request-success {
+  padding: 12px;
+  border-radius: 8px;
+  background: #eaf7ed;
+  color: #246b3b;
+}

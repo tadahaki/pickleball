@@ -702,4 +702,306 @@ router.put('/admin/payment-settings/gcash-qr', requireAuth, activeUser, async (r
   }
 })
 
+// Dashboard data for authenticated owner and staff accounts.
+router.get('/admin/dashboard', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const [summaryResult, revenueResult, courtsResult, upcomingResult] = await Promise.all([
+      pool.query(`
+        SELECT
+          COALESCE((
+            SELECT SUM(amount)
+            FROM court_booking.payments
+            WHERE status = 'verified'
+              AND verified_at IS NOT NULL
+              AND (verified_at AT TIME ZONE 'Asia/Manila')::date =
+                  (NOW() AT TIME ZONE 'Asia/Manila')::date
+          ), 0) AS revenue_today,
+
+          (
+            SELECT COUNT(DISTINCT booking_group_id)
+            FROM court_booking.bookings
+            WHERE status = 'confirmed'
+              AND (start_at AT TIME ZONE 'Asia/Manila')::date =
+                  (NOW() AT TIME ZONE 'Asia/Manila')::date
+          ) AS reservations_today,
+
+          (
+            SELECT COUNT(*)
+            FROM court_booking.payments
+            WHERE status = 'pending_verification'
+              AND booking_group_id IS NOT NULL
+          ) AS pending_payments,
+
+          COALESCE((
+            SELECT ROUND(
+              100.0 * MAX(hourly_occupancy.occupied) /
+              NULLIF((SELECT COUNT(*) FROM court_booking.courts WHERE is_active = TRUE), 0)
+            )
+            FROM (
+              SELECT
+                hour_slot.hour_start,
+                COUNT(DISTINCT b.court_id)::numeric AS occupied
+              FROM generate_series(
+                date_trunc('day', NOW() AT TIME ZONE 'Asia/Manila'),
+                date_trunc('day', NOW() AT TIME ZONE 'Asia/Manila') + INTERVAL '23 hours',
+                INTERVAL '1 hour'
+              ) AS hour_slot(hour_start)
+              LEFT JOIN court_booking.bookings b
+                ON b.status = 'confirmed'
+                AND b.court_id IS NOT NULL
+                AND b.start_at < (
+                  (hour_slot.hour_start + INTERVAL '1 hour')
+                  AT TIME ZONE 'Asia/Manila'
+                )
+                AND b.end_at > (
+                  hour_slot.hour_start AT TIME ZONE 'Asia/Manila'
+                )
+              GROUP BY hour_slot.hour_start
+            ) AS hourly_occupancy
+          ), 0) AS peak_occupancy
+      `),
+
+      pool.query(`
+        SELECT
+          dates.day::date AS date,
+          COALESCE(SUM(p.amount), 0) AS revenue
+        FROM generate_series(
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 6,
+          (NOW() AT TIME ZONE 'Asia/Manila')::date,
+          INTERVAL '1 day'
+        ) AS dates(day)
+        LEFT JOIN court_booking.payments p
+          ON p.status = 'verified'
+          AND p.verified_at IS NOT NULL
+          AND (p.verified_at AT TIME ZONE 'Asia/Manila')::date = dates.day::date
+        GROUP BY dates.day
+        ORDER BY dates.day
+      `),
+
+      pool.query(`
+        SELECT
+          c.court_id,
+          c.court_name,
+          c.court_type,
+          c.hourly_rate,
+          CASE
+            WHEN s.schedule_id IS NULL OR s.is_closed THEN 'closed'
+            WHEN current_booking.booking_id IS NOT NULL THEN 'in_use'
+            ELSE 'available'
+          END AS live_status,
+          current_booking.customer_name,
+          current_booking.end_at
+        FROM court_booking.courts c
+        LEFT JOIN court_booking.court_schedules s
+          ON s.court_id = c.court_id
+          AND s.day_of_week =
+            EXTRACT(DOW FROM NOW() AT TIME ZONE 'Asia/Manila')::smallint
+        LEFT JOIN LATERAL (
+          SELECT b.booking_id, b.customer_name, b.end_at
+          FROM court_booking.bookings b
+          WHERE b.court_id = c.court_id
+            AND b.status = 'confirmed'
+            AND b.start_at <= NOW()
+            AND b.end_at > NOW()
+          ORDER BY b.start_at
+          LIMIT 1
+        ) current_booking ON TRUE
+        WHERE c.is_active = TRUE
+        ORDER BY c.court_id
+      `),
+
+      pool.query(`
+        SELECT
+          b.booking_id,
+          b.booking_group_id,
+          b.customer_name,
+          b.start_at,
+          b.end_at,
+          c.court_name,
+          bg.total_amount,
+          bg.status AS group_status
+        FROM court_booking.bookings b
+        LEFT JOIN court_booking.courts c
+          ON c.court_id = b.court_id
+        LEFT JOIN court_booking.booking_groups bg
+          ON bg.booking_group_id = b.booking_group_id
+        WHERE b.status = 'confirmed'
+          AND b.start_at >= NOW()
+        ORDER BY b.start_at
+        LIMIT 8
+      `),
+    ])
+
+    const summary = summaryResult.rows[0]
+
+    response.set('Cache-Control', 'no-store').json({
+      summary: {
+        revenueToday: Number(summary.revenue_today),
+        reservationsToday: Number(summary.reservations_today),
+        peakOccupancy: Number(summary.peak_occupancy),
+        pendingPayments: Number(summary.pending_payments),
+      },
+      weeklyRevenue: revenueResult.rows.map((row) => ({
+        date: row.date,
+        revenue: Number(row.revenue),
+      })),
+      courts: courtsResult.rows.map((row) => ({
+        id: Number(row.court_id),
+        name: row.court_name,
+        type: row.court_type,
+        hourlyRate: Number(row.hourly_rate),
+        status: row.live_status,
+        currentCustomer: row.customer_name || null,
+        currentBookingEndsAt: row.end_at || null,
+      })),
+      upcomingReservations: upcomingResult.rows.map((row) => ({
+        bookingId: Number(row.booking_id),
+        bookingGroupId: Number(row.booking_group_id),
+        customerName: row.customer_name,
+        courtName: row.court_name || 'Court not assigned',
+        startAt: row.start_at,
+        endAt: row.end_at,
+        totalAmount: Number(row.total_amount || 0),
+      })),
+    })
+  } catch (error) {
+    console.error('Admin dashboard data failed:', error.message)
+    response.status(503).json({
+      message: 'Dashboard information could not be loaded.',
+    })
+  }
+})
+// Customers with verified payments and their booking schedules.
+router.get('/admin/customers-paid', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        p.payment_id,
+        p.amount,
+        p.payment_method,
+        p.reference_number,
+        p.verified_at,
+        COALESCE(bg.customer_name, b.customer_name) AS customer_name,
+        COALESCE(bg.contact_number, b.contact_number) AS contact_number,
+        COALESCE(bg.email, b.email) AS email,
+        b.booking_id,
+        b.start_at,
+        b.end_at,
+        c.court_name
+      FROM court_booking.payments p
+      LEFT JOIN court_booking.booking_groups bg
+        ON bg.booking_group_id = p.booking_group_id
+      LEFT JOIN court_booking.bookings b
+        ON (
+          (p.booking_group_id IS NOT NULL
+            AND b.booking_group_id = p.booking_group_id)
+          OR
+          (p.booking_id IS NOT NULL
+            AND b.booking_id = p.booking_id)
+        )
+      LEFT JOIN court_booking.courts c
+        ON c.court_id = b.court_id
+      WHERE p.status = 'verified'
+      ORDER BY p.verified_at DESC NULLS LAST, b.start_at DESC
+      LIMIT 500
+    `)
+
+    response.set('Cache-Control', 'no-store').json({
+      customers: result.rows.map((row) => ({
+        paymentId: Number(row.payment_id),
+        customerName: row.customer_name || 'Unknown customer',
+        contactNumber: row.contact_number || '',
+        email: row.email || '',
+        amount: Number(row.amount || 0),
+        paymentMethod: row.payment_method || '',
+        referenceNumber: row.reference_number || '',
+        verifiedAt: row.verified_at,
+        bookingId: row.booking_id ? Number(row.booking_id) : null,
+        courtName: row.court_name || 'Court not assigned',
+        startAt: row.start_at,
+        endAt: row.end_at,
+      })),
+    })
+  } catch (error) {
+    console.error('Paid customers query failed:', error.message)
+    response.status(503).json({
+      message: 'Paid customer information could not be loaded.',
+    })
+  }
+})
+
+// Revenue and reservation reports for the last 30 days.
+router.get('/admin/reports', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const [dailyRevenue, reservationSummary, paymentSummary] = await Promise.all([
+      pool.query(`
+        SELECT
+          dates.day::date AS date,
+          COALESCE(SUM(p.amount), 0) AS revenue
+        FROM generate_series(
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29,
+          (NOW() AT TIME ZONE 'Asia/Manila')::date,
+          INTERVAL '1 day'
+        ) AS dates(day)
+        LEFT JOIN court_booking.payments p
+          ON p.status = 'verified'
+          AND p.verified_at IS NOT NULL
+          AND (p.verified_at AT TIME ZONE 'Asia/Manila')::date = dates.day::date
+        GROUP BY dates.day
+        ORDER BY dates.day
+      `),
+
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'confirmed') AS confirmed,
+          COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+          COUNT(*) FILTER (WHERE status = 'declined') AS declined,
+          COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+          COUNT(*) AS total
+        FROM court_booking.booking_groups
+        WHERE (created_at AT TIME ZONE 'Asia/Manila')::date >=
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29
+      `),
+
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'verified') AS verified,
+          COUNT(*) FILTER (WHERE status = 'pending_verification') AS pending,
+          COUNT(*) FILTER (WHERE status = 'rejected') AS rejected,
+          COALESCE(SUM(amount) FILTER (WHERE status = 'verified'), 0) AS total_revenue
+        FROM court_booking.payments
+        WHERE (created_at AT TIME ZONE 'Asia/Manila')::date >=
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29
+      `),
+    ])
+
+    const reservations = reservationSummary.rows[0]
+    const payments = paymentSummary.rows[0]
+
+    response.set('Cache-Control', 'no-store').json({
+      dailyRevenue: dailyRevenue.rows.map((row) => ({
+        date: row.date,
+        revenue: Number(row.revenue),
+      })),
+      reservations: {
+        total: Number(reservations.total),
+        confirmed: Number(reservations.confirmed),
+        pending: Number(reservations.pending),
+        declined: Number(reservations.declined),
+        cancelled: Number(reservations.cancelled),
+      },
+      payments: {
+        verified: Number(payments.verified),
+        pending: Number(payments.pending),
+        rejected: Number(payments.rejected),
+        totalRevenue: Number(payments.total_revenue),
+      },
+    })
+  } catch (error) {
+    console.error('Admin reports query failed:', error.message)
+    response.status(503).json({
+      message: 'Reports could not be loaded.',
+    })
+  }
+})
 export default router
