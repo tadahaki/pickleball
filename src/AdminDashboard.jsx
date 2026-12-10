@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './AdminDashboard.css'
 import AdminCourtForm from './AdminCourtForm.jsx'
+import AdminMaintenanceForm, { maintenanceDate, maintenanceDateLabel } from './AdminMaintenanceForm.jsx'
 
 const TOKEN_KEY = 'pickleball_admin_token'
 
@@ -204,6 +205,7 @@ export default function AdminDashboard() {
   const [courtFormBusy, setCourtFormBusy] = useState(false)
   const [courtFeedback, setCourtFeedback] = useState(null)
   const [maintenanceBusy, setMaintenanceBusy] = useState(false)
+  const [maintenanceFeedback, setMaintenanceFeedback] = useState(null)
   const [busy, setBusy] = useState(false)
   const [paymentActionId, setPaymentActionId] = useState(null)
   const [receiptPreview, setReceiptPreview] = useState(null)
@@ -306,6 +308,8 @@ export default function AdminDashboard() {
 
   const addMaintenance = async (event) => {
     event.preventDefault()
+    if (maintenanceBusy) return
+    setMaintenanceFeedback(null)
     setMaintenanceBusy(true)
     setError('')
     setNotice('')
@@ -316,12 +320,14 @@ export default function AdminDashboard() {
         body: JSON.stringify({
           ...maintenanceForm,
           courtId: Number(maintenanceForm.courtId),
-          startAt: new Date(maintenanceForm.startAt).toISOString(),
-          endAt: new Date(maintenanceForm.endAt).toISOString(),
+          startAt: maintenanceDate(maintenanceForm.startAt).toISOString(),
+          endAt: maintenanceDate(maintenanceForm.endAt).toISOString(),
         }),
       })
 
-      await loadMaintenance(token)
+      await Promise.all([loadMaintenance(token), loadDashboard(token)]).catch(() => {
+        setError('Maintenance was scheduled, but the court status or records could not refresh. Use Refresh to reload them.')
+      })
 
       setMaintenanceForm({
         courtId: '',
@@ -330,9 +336,9 @@ export default function AdminDashboard() {
         endAt: '',
       })
 
-      setNotice(data.message || 'Maintenance scheduled successfully.')
+      setMaintenanceFeedback({ type: 'success', message: data.message || 'Maintenance scheduled successfully.' })
     } catch (err) {
-      setError(err.message)
+      setMaintenanceFeedback({ type: 'error', message: err.message })
     } finally {
       setMaintenanceBusy(false)
     }
@@ -977,95 +983,25 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                 onSubmit={addCourt}
               />
 
-              <div className="admin-management-section">
-                <h3>Schedule Court Maintenance</h3>
-                <form onSubmit={addMaintenance} className="admin-management-form">
-                  <label>
-                    Select Court
-                    <select
-                      required
-                      value={maintenanceForm.courtId}
-                      onChange={(e) =>
-                        setMaintenanceForm({
-                          ...maintenanceForm,
-                          courtId: e.target.value,
-                        })
-                      }
-                    >
-                      <option value="">Choose a court</option>
-                      {courtSchedules.map((court) => (
-                        <option
-                          key={court.court_id ?? court.id}
-                          value={court.court_id ?? court.id}
-                        >
-                          {court.court_name ?? court.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+              <AdminMaintenanceForm
+                courts={courtSchedules}
+                form={maintenanceForm}
+                setForm={setMaintenanceForm}
+                busy={maintenanceBusy}
+                feedback={maintenanceFeedback}
+                onSubmit={addMaintenance}
+              />
 
-                  <label>
-                    Reason
-                    <input
-                      required
-                      maxLength={255}
-                      value={maintenanceForm.reason}
-                      onChange={(e) =>
-                        setMaintenanceForm({
-                          ...maintenanceForm,
-                          reason: e.target.value,
-                        })
-                      }
-                      placeholder="e.g. Court resurfacing"
-                    />
-                  </label>
-
-                  <div className="admin-form-grid">
-                    <label>
-                      Start
-                      <input
-                        required
-                        type="datetime-local"
-                        value={maintenanceForm.startAt}
-                        onChange={(e) =>
-                          setMaintenanceForm({
-                            ...maintenanceForm,
-                            startAt: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-
-                    <label>
-                      End
-                      <input
-                        required
-                        type="datetime-local"
-                        value={maintenanceForm.endAt}
-                        onChange={(e) =>
-                          setMaintenanceForm({
-                            ...maintenanceForm,
-                            endAt: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
+              <section className="admin-panel admin-maintenance-records" aria-labelledby="maintenance-records-title">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3 id="maintenance-records-title">Maintenance records</h3>
+                    <p>Scheduled closures and past maintenance. All times are Philippine time.</p>
                   </div>
-
-                  <button
-                    className="admin-primary-button"
-                    type="submit"
-                    disabled={maintenanceBusy || courtSchedules.length === 0}
-                  >
-                    {maintenanceBusy ? 'Scheduling...' : 'Schedule Maintenance'}
-                  </button>
-                </form>
-              </div>
-
-              <div className="admin-management-section">
-                <h3>Maintenance Records</h3>
+                  <span className="admin-panel-tag">{maintenanceRecords.length} RECORDS</span>
+                </div>
                 {maintenanceRecords.length === 0 ? (
-                  <EmptyState>No maintenance records found.</EmptyState>
+                  <EmptyState>No maintenance scheduled yet. Use the form above to plan your first closure.</EmptyState>
                 ) : (
                   <div className="admin-maintenance-list">
                     {maintenanceRecords.map((record) => (
@@ -1079,10 +1015,10 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                           </strong>
                           <p>{record.reason}</p>
                           <small>
-                            {dateTime(record.startAt ?? record.start_at)} –{' '}
-                            {dateTime(record.endAt ?? record.end_at)}
+                            {maintenanceDateLabel(record.startAt ?? record.start_at)} –{' '}
+                            {maintenanceDateLabel(record.endAt ?? record.end_at)}
                           </small>
-                          <small>Status: {record.status}</small>
+                          <span className={`admin-status-pill ${record.status}`}>{record.status}</span>
                         </div>
 
                         {record.status === 'scheduled' && (
@@ -1093,14 +1029,14 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                               cancelMaintenance(record.id ?? record.maintenance_id)
                             }
                           >
-                            Cancel
+                            Cancel maintenance
                           </button>
                         )}
                       </article>
                     ))}
                   </div>
                 )}
-              </div>
+              </section>
             </>
           )}
 
