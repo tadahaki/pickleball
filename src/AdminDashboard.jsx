@@ -167,10 +167,41 @@ export default function AdminDashboard() {
   const [dashboard, setDashboard] = useState(null)
   const [customers, setCustomers] = useState([])
   const [reports, setReports] = useState(null)
-  const [payments, setPayments] = useState([])
+ const [payments, setPayments] = useState([])
+  const [rescheduleRequests, setRescheduleRequests] = useState([])
+  const [rescheduleNotes, setRescheduleNotes] = useState({})
+  const [rescheduleActionId, setRescheduleActionId] = useState(null)
   const [courts, setCourts] = useState([])
   const [reservations, setReservations] = useState([])
+  const [courtSchedules, setCourtSchedules] = useState([])
+  const [maintenanceRecords, setMaintenanceRecords] = useState([])
 
+  const [courtForm, setCourtForm] = useState({
+    name: '',
+    type: 'indoor',
+    surface: '',
+    hourlyRate: '',
+    description: '',
+  })
+
+  const [weeklySchedule, setWeeklySchedule] = useState(
+    Array.from({ length: 7 }, (_, dayOfWeek) => ({
+      dayOfWeek,
+      isClosed: false,
+      openingTime: '08:00',
+      closingTime: '22:00',
+    })),
+  )
+
+  const [maintenanceForm, setMaintenanceForm] = useState({
+    courtId: '',
+    reason: '',
+    startAt: '',
+    endAt: '',
+  })
+
+  const [courtFormBusy, setCourtFormBusy] = useState(false)
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [paymentActionId, setPaymentActionId] = useState(null)
   const [receiptPreview, setReceiptPreview] = useState(null)
@@ -193,6 +224,7 @@ export default function AdminDashboard() {
   const navItems = [
     { label: 'Overview', icon: '◫' },
     { label: 'Reservations', icon: '▦' },
+    { label: 'Reschedule Requests', icon: '↻' },
     { label: 'Courts', icon: '▤' },
     { label: 'Customers', icon: '♙' },
     { label: 'Payments', icon: '₱' },
@@ -207,6 +239,8 @@ export default function AdminDashboard() {
     setCustomers([])
     setReports(null)
     setPayments([])
+    setRescheduleRequests([])
+    setRescheduleNotes({})
     setCourts([])
     setReservations([])
   }, [])
@@ -217,6 +251,104 @@ export default function AdminDashboard() {
     setCourts(data.courts || [])
     setReservations(data.upcomingReservations || [])
   }, [])
+  const loadCourtManagement = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/admin/courts', activeToken)
+    setCourtSchedules(data.courts || [])
+  }, [])
+
+  const loadMaintenance = useCallback(async (activeToken) => {
+    const data = await apiRequest('/api/admin/maintenance', activeToken)
+    setMaintenanceRecords(data.maintenance || [])
+  }, [])
+
+  const addCourt = async (event) => {
+    event.preventDefault()
+    setCourtFormBusy(true)
+    setError('')
+    setNotice('')
+
+    try {
+      const data = await apiRequest('/api/admin/courts', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...courtForm,
+          hourlyRate: Number(courtForm.hourlyRate),
+          schedules: weeklySchedule,
+        }),
+      })
+
+      await Promise.all([
+        loadDashboard(token),
+        loadCourtManagement(token),
+      ])
+
+      setCourtForm({
+        name: '',
+        type: 'indoor',
+        surface: '',
+        hourlyRate: '',
+        description: '',
+      })
+
+      setNotice(data.message || 'Court added successfully.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setCourtFormBusy(false)
+    }
+  }
+
+  const addMaintenance = async (event) => {
+    event.preventDefault()
+    setMaintenanceBusy(true)
+    setError('')
+    setNotice('')
+
+    try {
+      const data = await apiRequest('/api/admin/maintenance', token, {
+        method: 'POST',
+        body: JSON.stringify({
+          ...maintenanceForm,
+          courtId: Number(maintenanceForm.courtId),
+          startAt: new Date(maintenanceForm.startAt).toISOString(),
+          endAt: new Date(maintenanceForm.endAt).toISOString(),
+        }),
+      })
+
+      await loadMaintenance(token)
+
+      setMaintenanceForm({
+        courtId: '',
+        reason: '',
+        startAt: '',
+        endAt: '',
+      })
+
+      setNotice(data.message || 'Maintenance scheduled successfully.')
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setMaintenanceBusy(false)
+    }
+  }
+
+  const cancelMaintenance = async (maintenanceId) => {
+    setError('')
+    setNotice('')
+
+    try {
+      const data = await apiRequest(
+        `/api/admin/maintenance/${maintenanceId}/cancel`,
+        token,
+        { method: 'PATCH' },
+      )
+
+      await loadMaintenance(token)
+      setNotice(data.message || 'Maintenance cancelled.')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
 
   const loadCustomers = useCallback(async (activeToken) => {
     const data = await apiRequest('/api/admin/customers-paid', activeToken)
@@ -235,7 +367,13 @@ export default function AdminDashboard() {
     )
     setPayments(data.payments || [])
   }, [])
-
+  const loadRescheduleRequests = useCallback(async (activeToken) => {
+    const data = await apiRequest(
+      '/api/admin/reschedule-requests',
+      activeToken,
+    )
+    setRescheduleRequests(data.requests || [])
+  }, [])
   const loadQr = useCallback(async (activeToken) => {
     const data = await apiRequest('/api/payment-settings/gcash-qr', activeToken)
     setQrUrl(data.imageUrl || '')
@@ -245,17 +383,60 @@ export default function AdminDashboard() {
     const data = await apiRequest('/api/admin/staff', activeToken)
     setStaff(data.staff || [])
   }, [])
+const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
+  setRescheduleActionId(requestId)
+  setError('')
+  setNotice('')
 
+  try {
+    const adminNote = rescheduleNotes[requestId] || ''
+
+    const data = await apiRequest(
+      `/api/admin/reschedule-requests/${requestId}/review`,
+      token,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          decision,
+          adminNote,
+        }),
+      },
+    )
+
+    await Promise.all([
+      loadRescheduleRequests(token),
+      loadDashboard(token),
+    ])
+
+    setNotice(data.message || 'Reschedule request reviewed successfully.')
+
+    setRescheduleNotes((previous) => {
+      const updated = { ...previous }
+      delete updated[requestId]
+      return updated
+    })
+  } catch (err) {
+    setError(err.message)
+  } finally {
+    setRescheduleActionId(null)
+  }
+}, [token, rescheduleNotes, loadRescheduleRequests, loadDashboard])
   const refreshAll = useCallback(async (activeToken) => {
     setBusy(true)
     setError('')
     try {
       await Promise.all([
         loadDashboard(activeToken),
+        loadCourtManagement(activeToken),
+        loadMaintenance(activeToken),
         loadCustomers(activeToken),
         loadReports(activeToken),
         loadPayments(activeToken),
         loadQr(activeToken),
+        loadRescheduleRequests(activeToken),
       ])
       if (user?.role === 'owner') {
         await loadStaff(activeToken)
@@ -265,8 +446,19 @@ export default function AdminDashboard() {
     } finally {
       setBusy(false)
     }
-  }, [loadDashboard, loadCustomers, loadReports, loadPayments, loadQr, loadStaff, user?.role])
-
+  }, [
+    loadDashboard,
+    loadCourtManagement,
+    loadMaintenance,
+    loadCustomers,
+    loadReports,
+    loadPayments,
+    loadQr,
+    loadStaff,
+    loadRescheduleRequests,
+    user?.role,
+  ])
+  
   useEffect(() => {
     localStorage.setItem('pickleball_admin_theme', theme)
   }, [theme])
@@ -487,6 +679,9 @@ export default function AdminDashboard() {
               <span>{item.label}</span>
               {item.label === 'Payments' && payments.length > 0 && (
                 <span className="admin-nav-count">{payments.length}</span>
+              )}
+              {item.label === 'Reschedule Requests' && rescheduleRequests.length > 0 && (
+                <span className="admin-nav-count">{rescheduleRequests.length}</span>
               )}
             </button>
           ))}
@@ -753,6 +948,317 @@ export default function AdminDashboard() {
             </>
           )}
 
+          {activePage === 'Courts' && (
+            <>
+              <SectionHeading
+                eyebrow="FACILITY MANAGEMENT"
+                title="Courts"
+                description="Add courts, manage operating hours, and schedule maintenance."
+                action={
+                  <button
+                    className="admin-secondary-button"
+                    onClick={() => {
+                      loadDashboard(token)
+                      loadCourtManagement(token)
+                      loadMaintenance(token)
+                    }}
+                  >
+                    ↻ Refresh
+                  </button>
+                }
+              />
+
+              <h3>Current Courts</h3>
+              <div className="admin-courts-grid large">
+                {courts.map((court) => (
+                  <article className="admin-court-card" key={court.id}>
+                    <div className="admin-court-card-top">
+                      <span className="admin-court-symbol">▤</span>
+                      <span className={`admin-status-pill ${court.status}`}>
+                        {String(court.status || 'unknown').replace('_', ' ')}
+                      </span>
+                    </div>
+                    <strong>{court.name}</strong>
+                    <span>{court.type || 'Court'}</span>
+                    <small>Rate: {money(court.hourlyRate)} / hour</small>
+                    {court.currentCustomer && (
+                      <small>Customer: {court.currentCustomer}</small>
+                    )}
+                    {court.currentBookingEndsAt && (
+                      <small>Ends: {dateTime(court.currentBookingEndsAt)}</small>
+                    )}
+                  </article>
+                ))}
+                {courts.length === 0 && (
+                  <EmptyState>No active courts found.</EmptyState>
+                )}
+              </div>
+
+              <div className="admin-management-section">
+                <h3>Add a Court</h3>
+                <form onSubmit={addCourt} className="admin-management-form">
+                  <div className="admin-form-grid">
+                    <label>
+                      Court Name
+                      <input
+                        required
+                        value={courtForm.name}
+                        onChange={(e) =>
+                          setCourtForm({ ...courtForm, name: e.target.value })
+                        }
+                        placeholder="e.g. Court 2"
+                      />
+                    </label>
+
+                    <label>
+                      Court Type
+                      <select
+                        value={courtForm.type}
+                        onChange={(e) =>
+                          setCourtForm({ ...courtForm, type: e.target.value })
+                        }
+                      >
+                        <option value="indoor">Indoor</option>
+                        <option value="outdoor">Outdoor</option>
+                      </select>
+                    </label>
+
+                    <label>
+                      Surface
+                      <input
+                        value={courtForm.surface}
+                        onChange={(e) =>
+                          setCourtForm({ ...courtForm, surface: e.target.value })
+                        }
+                        placeholder="e.g. Concrete"
+                      />
+                    </label>
+
+                    <label>
+                      Hourly Rate (₱)
+                      <input
+                        required
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={courtForm.hourlyRate}
+                        onChange={(e) =>
+                          setCourtForm({ ...courtForm, hourlyRate: e.target.value })
+                        }
+                        placeholder="250"
+                      />
+                    </label>
+                  </div>
+
+                  <label>
+                    Description
+                    <textarea
+                      value={courtForm.description}
+                      onChange={(e) =>
+                        setCourtForm({ ...courtForm, description: e.target.value })
+                      }
+                      placeholder="Optional court description"
+                    />
+                  </label>
+
+                  <h4>Weekly Operating Schedule</h4>
+                  {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(
+                    (day, index) => (
+                      <div className="admin-schedule-row" key={day}>
+                        <strong>{day}</strong>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={weeklySchedule[index].isClosed}
+                            onChange={(e) =>
+                              setWeeklySchedule((previous) =>
+                                previous.map((item, i) =>
+                                  i === index
+                                    ? { ...item, isClosed: e.target.checked }
+                                    : item,
+                                ),
+                              )
+                            }
+                          />
+                          Closed
+                        </label>
+
+                        {!weeklySchedule[index].isClosed && (
+                          <>
+                            <input
+                              aria-label={`${day} opening time`}
+                              type="time"
+                              required
+                              value={weeklySchedule[index].openingTime}
+                              onChange={(e) =>
+                                setWeeklySchedule((previous) =>
+                                  previous.map((item, i) =>
+                                    i === index
+                                      ? { ...item, openingTime: e.target.value }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                            <span>to</span>
+                            <input
+                              aria-label={`${day} closing time`}
+                              type="time"
+                              required
+                              value={weeklySchedule[index].closingTime}
+                              onChange={(e) =>
+                                setWeeklySchedule((previous) =>
+                                  previous.map((item, i) =>
+                                    i === index
+                                      ? { ...item, closingTime: e.target.value }
+                                      : item,
+                                  ),
+                                )
+                              }
+                            />
+                          </>
+                        )}
+                      </div>
+                    ),
+                  )}
+
+                  <button
+                    className="admin-primary-button"
+                    type="submit"
+                    disabled={courtFormBusy}
+                  >
+                    {courtFormBusy ? 'Adding Court...' : 'Add Court'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="admin-management-section">
+                <h3>Schedule Court Maintenance</h3>
+                <form onSubmit={addMaintenance} className="admin-management-form">
+                  <label>
+                    Select Court
+                    <select
+                      required
+                      value={maintenanceForm.courtId}
+                      onChange={(e) =>
+                        setMaintenanceForm({
+                          ...maintenanceForm,
+                          courtId: e.target.value,
+                        })
+                      }
+                    >
+                      <option value="">Choose a court</option>
+                      {courtSchedules.map((court) => (
+                        <option
+                          key={court.court_id ?? court.id}
+                          value={court.court_id ?? court.id}
+                        >
+                          {court.court_name ?? court.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    Reason
+                    <input
+                      required
+                      maxLength={255}
+                      value={maintenanceForm.reason}
+                      onChange={(e) =>
+                        setMaintenanceForm({
+                          ...maintenanceForm,
+                          reason: e.target.value,
+                        })
+                      }
+                      placeholder="e.g. Court resurfacing"
+                    />
+                  </label>
+
+                  <div className="admin-form-grid">
+                    <label>
+                      Start
+                      <input
+                        required
+                        type="datetime-local"
+                        value={maintenanceForm.startAt}
+                        onChange={(e) =>
+                          setMaintenanceForm({
+                            ...maintenanceForm,
+                            startAt: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+
+                    <label>
+                      End
+                      <input
+                        required
+                        type="datetime-local"
+                        value={maintenanceForm.endAt}
+                        onChange={(e) =>
+                          setMaintenanceForm({
+                            ...maintenanceForm,
+                            endAt: e.target.value,
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    className="admin-primary-button"
+                    type="submit"
+                    disabled={maintenanceBusy || courtSchedules.length === 0}
+                  >
+                    {maintenanceBusy ? 'Scheduling...' : 'Schedule Maintenance'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="admin-management-section">
+                <h3>Maintenance Records</h3>
+                {maintenanceRecords.length === 0 ? (
+                  <EmptyState>No maintenance records found.</EmptyState>
+                ) : (
+                  <div className="admin-maintenance-list">
+                    {maintenanceRecords.map((record) => (
+                      <article
+                        className="admin-maintenance-item"
+                        key={record.id ?? record.maintenance_id}
+                      >
+                        <div>
+                          <strong>
+                            {record.courtName ?? record.court_name ?? 'Court'}
+                          </strong>
+                          <p>{record.reason}</p>
+                          <small>
+                            {dateTime(record.startAt ?? record.start_at)} –{' '}
+                            {dateTime(record.endAt ?? record.end_at)}
+                          </small>
+                          <small>Status: {record.status}</small>
+                        </div>
+
+                        {record.status === 'scheduled' && (
+                          <button
+                            className="admin-secondary-button"
+                            type="button"
+                            onClick={() =>
+                              cancelMaintenance(record.id ?? record.maintenance_id)
+                            }
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
           {activePage === 'Customers' && (
             <>
               <SectionHeading
@@ -993,7 +1499,181 @@ export default function AdminDashboard() {
               </section>
             </>
           )}
+{activePage === 'Reschedule Requests' && (
+  <>
+    <SectionHeading
+      eyebrow="CUSTOMER REQUEST MANAGEMENT"
+      title="Reschedule Requests"
+      description="Review customer requests to move their existing reservation schedules."
+      action={
+        <button
+          className="admin-secondary-button"
+          onClick={() => loadRescheduleRequests(token)}
+          disabled={rescheduleActionId !== null}
+        >
+          ↻ Refresh
+        </button>
+      }
+    />
 
+    <div className="admin-stats-grid">
+      <StatCard
+        label="Pending requests"
+        value={rescheduleRequests.length}
+        detail="Awaiting admin review"
+        icon="↻"
+      />
+    </div>
+
+    {rescheduleRequests.length === 0 ? (
+      <section className="admin-panel">
+        <div className="admin-empty-state">
+          <h3>No pending reschedule requests</h3>
+          <p>New customer requests will appear here.</p>
+        </div>
+      </section>
+    ) : (
+      <div className="admin-card-list">
+        {rescheduleRequests.map((request) => (
+          <section className="admin-panel" key={request.requestId}>
+            <div className="admin-panel-heading">
+              <div>
+                <h3>{request.customerName}</h3>
+                <p>
+                  Reservation: {request.reservationReference || `#${request.bookingGroupId}`}
+                </p>
+              </div>
+
+              <span className="admin-status-pill pending">
+                Pending review
+              </span>
+            </div>
+
+            <div className="admin-detail-grid">
+              <div>
+                <small>Contact number</small>
+                <strong>{request.contactNumber || '—'}</strong>
+              </div>
+
+              <div>
+                <small>Email</small>
+                <strong>{request.email || '—'}</strong>
+              </div>
+
+              <div>
+                <small>Court</small>
+                <strong>{request.courtName}</strong>
+              </div>
+
+              <div>
+                <small>Requested on</small>
+                <strong>{dateTime(request.createdAt)}</strong>
+              </div>
+            </div>
+
+            <div className="admin-panel-heading">
+              <div>
+                <h3>Current reservation schedule</h3>
+                <p>All booking slots in this reservation</p>
+              </div>
+            </div>
+
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Current schedule</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {(request.bookings || []).map((booking) => (
+                    <tr key={booking.bookingId}>
+                      <td>
+                        {dateTime(booking.startAt)}
+                        {' – '}
+                        {timeRange(booking.startAt, booking.endAt)}
+                      </td>
+                      <td>
+                        <span className={`admin-status-pill ${booking.status}`}>
+                          {booking.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="admin-panel-heading">
+              <div>
+                <h3>Proposed new schedule</h3>
+                <p>The customer wants to move the reservation to:</p>
+              </div>
+            </div>
+
+            <div className="admin-detail-grid">
+              <div>
+                <small>Requested start</small>
+                <strong>{dateTime(request.proposedStartAt)}</strong>
+              </div>
+            </div>
+
+            <div className="admin-note-section">
+              <small>Customer's reason</small>
+              <p>{request.customerNote || 'No reason provided.'}</p>
+            </div>
+
+            <div className="admin-note-section">
+              <label htmlFor={`reschedule-note-${request.requestId}`}>
+                Admin note (optional)
+              </label>
+
+              <textarea
+                id={`reschedule-note-${request.requestId}`}
+                rows="3"
+                maxLength={1000}
+                placeholder="Add a note for this decision..."
+                value={rescheduleNotes[request.requestId] || ''}
+                onChange={(event) =>
+                  setRescheduleNotes((previous) => ({
+                    ...previous,
+                    [request.requestId]: event.target.value,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="admin-action-row">
+              <button
+                className="admin-approve-button"
+                disabled={rescheduleActionId !== null}
+                onClick={() =>
+                  reviewRescheduleRequest(request.requestId, 'approve')
+                }
+              >
+                {rescheduleActionId === request.requestId
+                  ? 'Processing...'
+                  : 'Approve Reschedule'}
+              </button>
+
+              <button
+                className="admin-secondary-button"
+                disabled={rescheduleActionId !== null}
+                onClick={() =>
+                  reviewRescheduleRequest(request.requestId, 'decline')
+                }
+              >
+                Decline Request
+              </button>
+            </div>
+          </section>
+        ))}
+      </div>
+    )}
+  </>
+)}
           {activePage === 'Reports' && (
             <>
               <SectionHeading

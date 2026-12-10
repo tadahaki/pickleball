@@ -139,6 +139,18 @@ app.get('/api/availability', async (request, response) => {
       [dayStart.toISOString(), dayEnd.toISOString()],
     )
 
+    // Find scheduled maintenance that overlaps the selected date.
+    const maintenanceResult = await pool.query(
+      `
+        SELECT court_id, start_at, end_at
+        FROM court_booking.court_maintenance
+        WHERE status = 'scheduled'
+          AND start_at < $2
+          AND end_at > $1
+      `,
+      [dayStart.toISOString(), dayEnd.toISOString()],
+    )
+
     const bookingsByCourt = new Map()
 
     for (const booking of bookingResult.rows) {
@@ -151,6 +163,21 @@ app.get('/api/availability', async (request, response) => {
       bookingsByCourt.get(id).push({
         start: new Date(booking.start_at).getTime(),
         end: new Date(booking.end_at).getTime(),
+      })
+    }
+
+    const maintenanceByCourt = new Map()
+
+    for (const maintenance of maintenanceResult.rows) {
+      const id = Number(maintenance.court_id)
+
+      if (!maintenanceByCourt.has(id)) {
+        maintenanceByCourt.set(id, [])
+      }
+
+      maintenanceByCourt.get(id).push({
+        start: new Date(maintenance.start_at).getTime(),
+        end: new Date(maintenance.end_at).getTime(),
       })
     }
 
@@ -172,6 +199,7 @@ app.get('/api/availability', async (request, response) => {
       ) {
         const openingMinutes = timeToMinutes(opening)
         const closingMinutes = timeToMinutes(closing)
+        const maintenance = maintenanceByCourt.get(Number(court.id)) || []
         const bookings = bookingsByCourt.get(Number(court.id)) || []
 
         for (
@@ -191,10 +219,14 @@ app.get('/api/availability', async (request, response) => {
               booking.start < endMs &&
               booking.end > startMs
           )
-
+          const isUnderMaintenance = maintenance.some(
+            (period) =>
+              period.start < endMs &&
+              period.end > startMs
+          )
           slots.push({
             time: formatTime(startMinutes),
-            available: !isBooked,
+            available: !isBooked && !isUnderMaintenance,
           })
         }
       }
@@ -403,17 +435,29 @@ app.post('/api/bookings', async (request, response) => {
         })
       }
 
+      
       const conflictResult = await client.query(
         `
-          SELECT EXISTS (
-            SELECT 1
-            FROM court_booking.bookings
-            WHERE status = 'confirmed'
-              AND court_id = $1
-              AND start_at < $3
-              AND end_at > $2
-          ) AS is_conflicting,
-          ($2::timestamptz > NOW()) AS is_future
+          SELECT
+            EXISTS (
+              SELECT 1
+              FROM court_booking.bookings
+              WHERE status = 'confirmed'
+                AND court_id = $1
+                AND start_at < $3
+                AND end_at > $2
+            ) AS is_conflicting,
+
+            EXISTS (
+              SELECT 1
+              FROM court_booking.court_maintenance
+              WHERE status = 'scheduled'
+                AND court_id = $1
+                AND start_at < $3
+                AND end_at > $2
+            ) AS is_maintenance,
+
+            ($2::timestamptz > NOW()) AS is_future
         `,
         [Number(courtId), slot.startAt, slot.endAt],
       )
@@ -424,6 +468,15 @@ app.post('/api/bookings', async (request, response) => {
 
         return response.status(400).json({
           message: `The selected time ${slot.time} is in the past. Please choose another time.`,
+        })
+      }
+
+            if (conflictResult.rows[0].is_maintenance) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+
+        return response.status(409).json({
+          message: `The selected time ${slot.time} is unavailable due to court maintenance. Please choose another time.`,
         })
       }
 
