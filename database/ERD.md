@@ -1,3 +1,4 @@
+
 # Pickleball Court Booking System — Current PostgreSQL ERD
 
 This ERD reflects the current `court_booking` schema. `users` and
@@ -8,6 +9,7 @@ This ERD reflects the current `court_booking` schema. `users` and
 erDiagram
     ROLES ||--o{ USERS : assigns
     COURTS ||--o{ COURT_SCHEDULES : has
+    COURTS ||--o{ COURT_MAINTENANCE : has
     COURTS ||--o{ BOOKING_GROUPS : preferred_for
     BOOKING_GROUPS ||--o{ BOOKINGS : contains
     COURTS ||--o{ BOOKINGS : assigned_to
@@ -51,6 +53,7 @@ erDiagram
         varchar court_type
         varchar surface
         numeric hourly_rate
+        text description
         boolean is_active
     }
     COURT_SCHEDULES {
@@ -60,6 +63,15 @@ erDiagram
         time opening_time
         time closing_time
         boolean is_closed
+    }
+    COURT_MAINTENANCE {
+        bigint maintenance_id PK
+        bigint court_id FK
+        varchar reason
+        timestamptz start_at
+        timestamptz end_at
+        varchar status
+        timestamptz created_at
     }
     BOOKING_GROUPS {
         bigint booking_group_id PK
@@ -129,3 +141,9 @@ erDiagram
   `reviewed_at`; the original `verified_by` and user-based `reviewed_by`
   columns remain intact.
 - Confirmed bookings cannot overlap on the same court.
+- Each court can have multiple weekly schedule records, with one record per
+  day of the week.
+- Each court can have multiple maintenance records.
+- Maintenance records store a reason, start and end timestamps, and a status
+  of `scheduled` or `cancelled`.
+- Scheduled maintenance makes overlapping court availability unavailable.
