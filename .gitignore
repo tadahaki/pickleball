@@ -3,4 +3,17 @@ dist/
 .env
 .env.*
 !.env.example
-supabase-ca.crt
+
+# Locally uploaded payment proof and QR files (do not commit customer payment data)
+server/uploads/
+
+# Local PostgreSQL backups and temporary exports
+*.dump
+*.backup
+database/current_schema.sql
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
