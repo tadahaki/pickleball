@@ -118,9 +118,6 @@
 .checkout-agreement .form-check-input { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; background-color: #242b26; border-color: #a1ada4; }
 .checkout-session .checkout-submit { min-height: 60px; font-size: 1rem; }
 .checkout-session .checkout-submit:disabled { background: var(--ink); opacity: .83; }
-.checkout-hold { padding-top: 12px; border-top: 1px solid var(--line); }
-.checkout-hold .checkout-text-button { margin-left: -8px; }
-.checkout-hold p { margin: 0; color: var(--muted); }
 
 @media (max-width: 991px) {
   .checkout-panel { padding-inline: 20px; }
