@@ -160,7 +160,8 @@ CREATE TABLE court_booking.court_maintenance (
     end_at timestamp with time zone NOT NULL,
     status character varying(20) DEFAULT 'scheduled'::character varying NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT chk_maintenance_status CHECK (((status)::text = ANY ((ARRAY['scheduled'::character varying, 'cancelled'::character varying])::text[]))),
+    completed_at timestamp with time zone,
+    CONSTRAINT chk_maintenance_status CHECK (status IN ('scheduled', 'cancelled', 'completed')),
     CONSTRAINT chk_maintenance_time CHECK ((end_at > start_at))
 );
 
