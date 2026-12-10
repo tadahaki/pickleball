@@ -1,6 +1,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './AdminDashboard.css'
+import AdminCourtForm from './AdminCourtForm.jsx'
 
 const TOKEN_KEY = 'pickleball_admin_token'
 
@@ -201,6 +202,7 @@ export default function AdminDashboard() {
   })
 
   const [courtFormBusy, setCourtFormBusy] = useState(false)
+  const [courtFeedback, setCourtFeedback] = useState(null)
   const [maintenanceBusy, setMaintenanceBusy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [paymentActionId, setPaymentActionId] = useState(null)
@@ -263,6 +265,8 @@ export default function AdminDashboard() {
 
   const addCourt = async (event) => {
     event.preventDefault()
+    if (courtFormBusy) return
+    setCourtFeedback(null)
     setCourtFormBusy(true)
     setError('')
     setNotice('')
@@ -280,7 +284,9 @@ export default function AdminDashboard() {
       await Promise.all([
         loadDashboard(token),
         loadCourtManagement(token),
-      ])
+      ]).catch(() => {
+        setError('The court was added, but the court list could not refresh. Use Refresh to reload it.')
+      })
 
       setCourtForm({
         name: '',
@@ -290,9 +296,9 @@ export default function AdminDashboard() {
         description: '',
       })
 
-      setNotice(data.message || 'Court added successfully.')
+      setCourtFeedback({ type: 'success', message: data.message || 'Court added successfully.' })
     } catch (err) {
-      setError(err.message)
+      setCourtFeedback({ type: 'error', message: err.message })
     } finally {
       setCourtFormBusy(false)
     }
@@ -920,39 +926,6 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
               <SectionHeading
                 eyebrow="FACILITY MANAGEMENT"
                 title="Courts"
-                description="Current status and hourly rates of active courts."
-                action={
-                  <button className="admin-secondary-button" onClick={() => loadDashboard(token)}>
-                    ↻ Refresh
-                  </button>
-                }
-              />
-              <div className="admin-courts-grid large">
-                {courts.map((court) => (
-                  <article className="admin-court-card" key={court.id}>
-                    <div className="admin-court-card-top">
-                      <span className="admin-court-symbol">▤</span>
-                      <span className={`admin-status-pill ${court.status}`}>
-                        {String(court.status || 'unknown').replace('_', ' ')}
-                      </span>
-                    </div>
-                    <strong>{court.name}</strong>
-                    <span>{court.type || 'Court'}</span>
-                    <small>Rate: {money(court.hourlyRate)} / hour</small>
-                    {court.currentCustomer && <small>Customer: {court.currentCustomer}</small>}
-                    {court.currentBookingEndsAt && <small>Ends: {dateTime(court.currentBookingEndsAt)}</small>}
-                  </article>
-                ))}
-                {courts.length === 0 && <EmptyState>No active courts found.</EmptyState>}
-              </div>
-            </>
-          )}
-
-          {activePage === 'Courts' && (
-            <>
-              <SectionHeading
-                eyebrow="FACILITY MANAGEMENT"
-                title="Courts"
                 description="Add courts, manage operating hours, and schedule maintenance."
                 action={
                   <button
@@ -968,7 +941,7 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                 }
               />
 
-              <h3>Current Courts</h3>
+              <h3 className="admin-current-courts-title">Current courts <span>{courts.length}</span></h3>
               <div className="admin-courts-grid large">
                 {courts.map((court) => (
                   <article className="admin-court-card" key={court.id}>
@@ -994,143 +967,15 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
                 )}
               </div>
 
-              <div className="admin-management-section">
-                <h3>Add a Court</h3>
-                <form onSubmit={addCourt} className="admin-management-form">
-                  <div className="admin-form-grid">
-                    <label>
-                      Court Name
-                      <input
-                        required
-                        value={courtForm.name}
-                        onChange={(e) =>
-                          setCourtForm({ ...courtForm, name: e.target.value })
-                        }
-                        placeholder="e.g. Court 2"
-                      />
-                    </label>
-
-                    <label>
-                      Court Type
-                      <select
-                        value={courtForm.type}
-                        onChange={(e) =>
-                          setCourtForm({ ...courtForm, type: e.target.value })
-                        }
-                      >
-                        <option value="indoor">Indoor</option>
-                        <option value="outdoor">Outdoor</option>
-                      </select>
-                    </label>
-
-                    <label>
-                      Surface
-                      <input
-                        value={courtForm.surface}
-                        onChange={(e) =>
-                          setCourtForm({ ...courtForm, surface: e.target.value })
-                        }
-                        placeholder="e.g. Concrete"
-                      />
-                    </label>
-
-                    <label>
-                      Hourly Rate (₱)
-                      <input
-                        required
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={courtForm.hourlyRate}
-                        onChange={(e) =>
-                          setCourtForm({ ...courtForm, hourlyRate: e.target.value })
-                        }
-                        placeholder="250"
-                      />
-                    </label>
-                  </div>
-
-                  <label>
-                    Description
-                    <textarea
-                      value={courtForm.description}
-                      onChange={(e) =>
-                        setCourtForm({ ...courtForm, description: e.target.value })
-                      }
-                      placeholder="Optional court description"
-                    />
-                  </label>
-
-                  <h4>Weekly Operating Schedule</h4>
-                  {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(
-                    (day, index) => (
-                      <div className="admin-schedule-row" key={day}>
-                        <strong>{day}</strong>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={weeklySchedule[index].isClosed}
-                            onChange={(e) =>
-                              setWeeklySchedule((previous) =>
-                                previous.map((item, i) =>
-                                  i === index
-                                    ? { ...item, isClosed: e.target.checked }
-                                    : item,
-                                ),
-                              )
-                            }
-                          />
-                          Closed
-                        </label>
-
-                        {!weeklySchedule[index].isClosed && (
-                          <>
-                            <input
-                              aria-label={`${day} opening time`}
-                              type="time"
-                              required
-                              value={weeklySchedule[index].openingTime}
-                              onChange={(e) =>
-                                setWeeklySchedule((previous) =>
-                                  previous.map((item, i) =>
-                                    i === index
-                                      ? { ...item, openingTime: e.target.value }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            />
-                            <span>to</span>
-                            <input
-                              aria-label={`${day} closing time`}
-                              type="time"
-                              required
-                              value={weeklySchedule[index].closingTime}
-                              onChange={(e) =>
-                                setWeeklySchedule((previous) =>
-                                  previous.map((item, i) =>
-                                    i === index
-                                      ? { ...item, closingTime: e.target.value }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            />
-                          </>
-                        )}
-                      </div>
-                    ),
-                  )}
-
-                  <button
-                    className="admin-primary-button"
-                    type="submit"
-                    disabled={courtFormBusy}
-                  >
-                    {courtFormBusy ? 'Adding Court...' : 'Add Court'}
-                  </button>
-                </form>
-              </div>
+              <AdminCourtForm
+                courtForm={courtForm}
+                setCourtForm={setCourtForm}
+                weeklySchedule={weeklySchedule}
+                setWeeklySchedule={setWeeklySchedule}
+                busy={courtFormBusy}
+                feedback={courtFeedback}
+                onSubmit={addCourt}
+              />
 
               <div className="admin-management-section">
                 <h3>Schedule Court Maintenance</h3>
