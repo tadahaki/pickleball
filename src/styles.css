@@ -30,6 +30,19 @@ button:focus-visible,
   flex-direction: column;
   min-height: 100svh;
   padding-inline: clamp(24px, 3.89vw, 64px);
+  background: #101513;
+}
+
+.site-shell:not(.is-home) { isolation: isolate; }
+
+/* Keep the photo independent of the number of courts and schedule height. */
+.site-shell:not(.is-home)::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  height: 100lvh;
+  z-index: -1;
+  pointer-events: none;
   background:
     linear-gradient(180deg, rgb(11 17 15 / 72%), rgb(6 12 10 / 77%) 56%, rgb(8 14 12 / 88%)),
     url('./assets/pickleball-court.webp') center 47% / cover no-repeat,
@@ -393,7 +406,8 @@ button:focus-visible,
 }
 
 @media (max-width: 767px) {
-  .site-shell { padding-inline: 16px; background-position: center, 56% top; background-size: auto, auto max(100%, 850px); }
+  .site-shell { padding-inline: 16px; }
+  .site-shell:not(.is-home)::before { background-position: center, 56% top; background-size: auto, auto max(100%, 850px); }
   .site-header { min-height: 68px; padding: 16px 0 0; }
   .header-action { min-height: 44px; padding-inline: 15px; }
   .hero { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-block: 25px 22px; }
