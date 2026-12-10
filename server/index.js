@@ -1,6 +1,11 @@
 
 import { fileURLToPath } from 'node:url'
-import { randomUUID } from 'node:crypto'
+import {
+  randomUUID,
+  randomBytes,
+  createHash,
+  timingSafeEqual,
+} from 'node:crypto'
 import { mkdir, writeFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import express from 'express'
@@ -134,6 +139,18 @@ app.get('/api/availability', async (request, response) => {
       [dayStart.toISOString(), dayEnd.toISOString()],
     )
 
+    // Find scheduled maintenance that overlaps the selected date.
+    const maintenanceResult = await pool.query(
+      `
+        SELECT court_id, start_at, end_at
+        FROM court_booking.court_maintenance
+        WHERE status = 'scheduled'
+          AND start_at < $2
+          AND end_at > $1
+      `,
+      [dayStart.toISOString(), dayEnd.toISOString()],
+    )
+
     const bookingsByCourt = new Map()
 
     for (const booking of bookingResult.rows) {
@@ -146,6 +163,21 @@ app.get('/api/availability', async (request, response) => {
       bookingsByCourt.get(id).push({
         start: new Date(booking.start_at).getTime(),
         end: new Date(booking.end_at).getTime(),
+      })
+    }
+
+    const maintenanceByCourt = new Map()
+
+    for (const maintenance of maintenanceResult.rows) {
+      const id = Number(maintenance.court_id)
+
+      if (!maintenanceByCourt.has(id)) {
+        maintenanceByCourt.set(id, [])
+      }
+
+      maintenanceByCourt.get(id).push({
+        start: new Date(maintenance.start_at).getTime(),
+        end: new Date(maintenance.end_at).getTime(),
       })
     }
 
@@ -167,6 +199,7 @@ app.get('/api/availability', async (request, response) => {
       ) {
         const openingMinutes = timeToMinutes(opening)
         const closingMinutes = timeToMinutes(closing)
+        const maintenance = maintenanceByCourt.get(Number(court.id)) || []
         const bookings = bookingsByCourt.get(Number(court.id)) || []
 
         for (
@@ -186,10 +219,14 @@ app.get('/api/availability', async (request, response) => {
               booking.start < endMs &&
               booking.end > startMs
           )
-
+          const isUnderMaintenance = maintenance.some(
+            (period) =>
+              period.start < endMs &&
+              period.end > startMs
+          )
           slots.push({
             time: formatTime(startMinutes),
-            available: !isBooked,
+            available: !isBooked && !isUnderMaintenance,
           })
         }
       }
@@ -398,17 +435,29 @@ app.post('/api/bookings', async (request, response) => {
         })
       }
 
+      
       const conflictResult = await client.query(
         `
-          SELECT EXISTS (
-            SELECT 1
-            FROM court_booking.bookings
-            WHERE status = 'confirmed'
-              AND court_id = $1
-              AND start_at < $3
-              AND end_at > $2
-          ) AS is_conflicting,
-          ($2::timestamptz > NOW()) AS is_future
+          SELECT
+            EXISTS (
+              SELECT 1
+              FROM court_booking.bookings
+              WHERE status = 'confirmed'
+                AND court_id = $1
+                AND start_at < $3
+                AND end_at > $2
+            ) AS is_conflicting,
+
+            EXISTS (
+              SELECT 1
+              FROM court_booking.court_maintenance
+              WHERE status = 'scheduled'
+                AND court_id = $1
+                AND start_at < $3
+                AND end_at > $2
+            ) AS is_maintenance,
+
+            ($2::timestamptz > NOW()) AS is_future
         `,
         [Number(courtId), slot.startAt, slot.endAt],
       )
@@ -422,6 +471,15 @@ app.post('/api/bookings', async (request, response) => {
         })
       }
 
+            if (conflictResult.rows[0].is_maintenance) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+
+        return response.status(409).json({
+          message: `The selected time ${slot.time} is unavailable due to court maintenance. Please choose another time.`,
+        })
+      }
+
       if (conflictResult.rows[0].is_conflicting) {
         await client.query('ROLLBACK')
         transactionStarted = false
@@ -432,126 +490,152 @@ app.post('/api/bookings', async (request, response) => {
       }
     }
 
-    // The database, not the browser, determines the final price.
-    const hourlyRate = Number(court.hourly_rate)
-    const totalAmount = Number(
-      (hourlyRate * selectedSlots.length).toFixed(2)
-    )
 
-    // Create one parent request for all selected hours.
-    const groupResult = await client.query(
-      `
-        INSERT INTO court_booking.booking_groups (
-          customer_name,
-          contact_number,
-          email,
-          preferred_court_id,
-          total_amount,
-          status,
-          special_requests
-        )
-        VALUES ($1, $2, $3, $4, $5, 'pending', $6)
-        RETURNING
-          booking_group_id,
-          customer_name,
-          preferred_court_id,
-          total_amount,
-          status,
-          requested_at
-      `,
-      [
-        cleanName,
-        cleanContact,
-        cleanEmail || null,
-        Number(courtId),
-        totalAmount,
-        cleanRequests || null,
-      ],
-    )
+                // The database, not the browser, determines the final price.
+                const hourlyRate = Number(court.hourly_rate)
+                const totalAmount = Number(
+                  (hourlyRate * selectedSlots.length).toFixed(2)
+                )
 
-    const group = groupResult.rows[0]
-    const bookingRows = []
+                // Generate credentials for the entire reservation group.
+                // The raw access code is returned once to the customer.
+                // Only its SHA-256 hash is stored in PostgreSQL.
+                const reservationReference =
+                  `RSV-${randomBytes(8).toString('hex').toUpperCase()}`
 
-    // Create one booking interval for each selected hour.
-    for (const slot of selectedSlots) {
-      const bookingResult = await client.query(
-        `
-          INSERT INTO court_booking.bookings (
-            booking_group_id,
-            customer_name,
-            contact_number,
-            email,
-            preferred_court_id,
-            court_id,
-            start_at,
-            end_at,
-            status,
-            special_requests,
-            requested_at
-          )
-          VALUES (
-            $1, $2, $3, $4, $5, NULL,
-            $6, $7, 'pending', $8, $9
-          )
-          RETURNING
-            booking_id,
-            start_at,
-            end_at,
-            status
-        `,
-        [
-          group.booking_group_id,
-          cleanName,
-          cleanContact,
-          cleanEmail || null,
-          Number(courtId),
-          slot.startAt,
-          slot.endAt,
-          cleanRequests || null,
-          group.requested_at,
-        ],
-      )
+                const accessCode = randomBytes(16).toString('base64url')
 
-      bookingRows.push(bookingResult.rows[0])
-    }
+                const accessCodeHash = createHash('sha256')
+                  .update(accessCode)
+                  .digest('hex')
 
-    await client.query('COMMIT')
-    transactionStarted = false
+                // Create one parent request for all selected hours.
+                const groupResult = await client.query(
+                  `
+                    INSERT INTO court_booking.booking_groups (
+                      customer_name,
+                      contact_number,
+                      email,
+                      preferred_court_id,
+                      total_amount,
+                      status,
+                      special_requests,
+                      reservation_reference,
+                      access_code_hash
+                    )
+                    VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8)
+                    RETURNING
+                      booking_group_id,
+                      customer_name,
+                      preferred_court_id,
+                      total_amount,
+                      status,
+                      requested_at,
+                      reservation_reference
+                  `,
+                  [
+                    cleanName,
+                    cleanContact,
+                    cleanEmail || null,
+                    Number(courtId),
+                    totalAmount,
+                    cleanRequests || null,
+                    reservationReference,
+                    accessCodeHash,
+                  ],
+                )
 
-    return response.status(201).json({
-      message: 'Your booking request has been submitted.',
-      bookingGroup: {
-        bookingGroupId: Number(group.booking_group_id),
-        customerName: group.customer_name,
-        courtId: Number(group.preferred_court_id),
-        courtName: court.court_name,
-        hourlyRate: hourlyRate,
-        totalHours: bookingRows.length,
-        totalAmount: Number(group.total_amount),
-        status: group.status,
-        requestedAt: group.requested_at,
-        slots: bookingRows.map((booking) => ({
-          bookingId: Number(booking.booking_id),
-          startAt: booking.start_at,
-          endAt: booking.end_at,
-          status: booking.status,
-        })),
-      },
-    })
-  } catch (error) {
-    if (transactionStarted) {
-      await client.query('ROLLBACK').catch(() => {})
-    }
+                const group = groupResult.rows[0]
+                const bookingRows = []
 
-    console.error('Booking submission failed:', error.message)
+                // Create one booking interval for each selected hour.
+                for (const slot of selectedSlots) {
+                  const bookingResult = await client.query(
+                    `
+                      INSERT INTO court_booking.bookings (
+                        booking_group_id,
+                        customer_name,
+                        contact_number,
+                        email,
+                        preferred_court_id,
+                        court_id,
+                        start_at,
+                        end_at,
+                        status,
+                        special_requests,
+                        requested_at
+                      )
+                      VALUES (
+                        $1, $2, $3, $4, $5, NULL,
+                        $6, $7, 'pending', $8, $9
+                      )
+                      RETURNING
+                        booking_id,
+                        start_at,
+                        end_at,
+                        status
+                    `,
+                    [
+                      group.booking_group_id,
+                      cleanName,
+                      cleanContact,
+                      cleanEmail || null,
+                      Number(courtId),
+                      slot.startAt,
+                      slot.endAt,
+                      cleanRequests || null,
+                      group.requested_at,
+                    ],
+                  )
 
-    return response.status(500).json({
-      message: 'Your booking request could not be submitted. Please try again.',
-    })
-  } finally {
-    client.release()
-  }
-})
+                  bookingRows.push(bookingResult.rows[0])
+                }
+
+                await client.query('COMMIT')
+                transactionStarted = false
+
+                return response.status(201).json({
+                  message: 'Your booking request has been submitted.',
+
+                  // Display these credentials to the customer immediately.
+                  // Do not retrieve or expose the original access code again.
+                  reservationAccess: {
+                    reference: group.reservation_reference,
+                    accessCode,
+                  },
+
+                  bookingGroup: {
+                    bookingGroupId: Number(group.booking_group_id),
+                    customerName: group.customer_name,
+                    courtId: Number(group.preferred_court_id),
+                    courtName: court.court_name,
+                    hourlyRate,
+                    totalHours: bookingRows.length,
+                    totalAmount: Number(group.total_amount),
+                    status: group.status,
+                    requestedAt: group.requested_at,
+                    slots: bookingRows.map((booking) => ({
+                      bookingId: Number(booking.booking_id),
+                      startAt: booking.start_at,
+                      endAt: booking.end_at,
+                      status: booking.status,
+                    })),
+                  },
+                })
+              } catch (error) {
+                if (transactionStarted) {
+                  await client.query('ROLLBACK').catch(() => {})
+                }
+
+                console.error('Booking submission failed:', error.message)
+
+                return response.status(500).json({
+                  message: 'Your booking request could not be submitted. Please try again.',
+                })
+              } finally {
+                client.release()
+              }
+            })
 
 // POST /api/booking-groups/:bookingGroupId/payment
 // Stores one GCash receipt and one payment record for the entire booking group.
@@ -734,6 +818,366 @@ app.post('/api/booking-groups/:bookingGroupId/payment', async (request, response
 })
 
 // Owner and Staff API routes.
+
+// POST /api/reservations/lookup
+// Allows customers to retrieve their reservation using their private credentials.
+app.post('/api/reservations/lookup', async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+
+  const reference =
+    typeof request.body?.reference === 'string'
+      ? request.body.reference.trim().toUpperCase()
+      : ''
+
+  const accessCode =
+    typeof request.body?.accessCode === 'string'
+      ? request.body.accessCode.trim()
+      : ''
+
+  if (!/^RSV-[A-F0-9]{16}$/.test(reference) ||
+      !/^[A-Za-z0-9_-]{22}$/.test(accessCode)) {
+    return response.status(400).json({
+      message: 'Enter a valid reservation reference and access code.',
+    })
+  }
+
+  try {
+    const groupResult = await pool.query(
+      `
+        SELECT
+          booking_group_id,
+          customer_name,
+          preferred_court_id,
+          total_amount,
+          status,
+          requested_at,
+          reservation_reference,
+          access_code_hash
+        FROM court_booking.booking_groups
+        WHERE reservation_reference = $1
+        LIMIT 1
+      `,
+      [reference]
+    )
+
+    const group = groupResult.rows[0]
+
+    // Use the same generic response for unknown references and wrong codes.
+    if (!group || !group.access_code_hash) {
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const storedHash = String(group.access_code_hash).trim()
+    const suppliedHash = createHash('sha256')
+      .update(accessCode)
+      .digest('hex')
+
+    if (!/^[a-f0-9]{64}$/i.test(storedHash)) {
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const storedBuffer = Buffer.from(storedHash, 'hex')
+    const suppliedBuffer = Buffer.from(suppliedHash, 'hex')
+
+    if (!timingSafeEqual(storedBuffer, suppliedBuffer)) {
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const slotsResult = await pool.query(
+      `
+        SELECT
+          b.booking_id,
+          b.start_at,
+          b.end_at,
+          b.status,
+          COALESCE(
+            b.court_id,
+            b.preferred_court_id,
+            bg.preferred_court_id
+          ) AS court_id,
+          c.court_name
+        FROM court_booking.bookings b
+        JOIN court_booking.booking_groups bg
+          ON bg.booking_group_id = b.booking_group_id
+        LEFT JOIN court_booking.courts c
+          ON c.court_id = COALESCE(
+            b.court_id,
+            b.preferred_court_id,
+            bg.preferred_court_id
+          )
+        WHERE b.booking_group_id = $1
+        ORDER BY b.start_at ASC
+      `,
+      [group.booking_group_id]
+    )
+
+    const paymentResult = await pool.query(
+      `
+        SELECT
+          payment_id,
+          amount,
+          payment_method,
+          reference_number,
+          status,
+          created_at
+        FROM court_booking.payments
+        WHERE booking_group_id = $1
+        LIMIT 1
+      `,
+      [group.booking_group_id]
+    )
+
+    const payment = paymentResult.rows[0] ?? null
+
+    return response.status(200).json({
+      message: 'Reservation retrieved successfully.',
+      reservation: {
+        reference: group.reservation_reference,
+        bookingGroupId: Number(group.booking_group_id),
+        customerName: group.customer_name,
+        courtId: group.preferred_court_id
+          ? Number(group.preferred_court_id)
+          : null,
+        totalAmount: Number(group.total_amount),
+        status: group.status,
+        requestedAt: group.requested_at,
+        slots: slotsResult.rows.map((slot) => ({
+          bookingId: Number(slot.booking_id),
+          courtId: slot.court_id ? Number(slot.court_id) : null,
+          courtName: slot.court_name,
+          startAt: slot.start_at,
+          endAt: slot.end_at,
+          status: slot.status,
+        })),
+        payment: payment
+          ? {
+              paymentId: Number(payment.payment_id),
+              amount: Number(payment.amount),
+              paymentMethod: payment.payment_method,
+              referenceNumber: payment.reference_number,
+              status: payment.status,
+              createdAt: payment.created_at,
+            }
+          : null,
+      },
+    })
+  } catch (error) {
+    console.error('Reservation lookup failed:', error.message)
+
+    return response.status(500).json({
+      message: 'The reservation could not be retrieved. Please try again.',
+    })
+  }
+})
+// POST /api/reservations/request-reschedule
+// Customers can request a new start time for their entire reservation group.
+app.post('/api/reservations/request-reschedule', async (request, response) => {
+  response.set('Cache-Control', 'no-store')
+
+  const reference =
+    typeof request.body?.reference === 'string'
+      ? request.body.reference.trim().toUpperCase()
+      : ''
+
+  const accessCode =
+    typeof request.body?.accessCode === 'string'
+      ? request.body.accessCode.trim()
+      : ''
+
+  const proposedStartAt =
+    typeof request.body?.proposedStartAt === 'string'
+      ? request.body.proposedStartAt.trim()
+      : ''
+
+  const customerNote =
+    typeof request.body?.customerNote === 'string'
+      ? request.body.customerNote.trim()
+      : ''
+
+  if (
+    !/^RSV-[A-F0-9]{16}$/.test(reference) ||
+    !/^[A-Za-z0-9_-]{22}$/.test(accessCode)
+  ) {
+    return response.status(400).json({
+      message: 'Enter a valid reservation reference and access code.',
+    })
+  }
+
+  // Require an ISO date/time with an explicit timezone.
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(proposedStartAt)
+  ) {
+    return response.status(400).json({
+      message: 'Choose a valid new reservation date and time.',
+    })
+  }
+
+  const proposedDate = new Date(proposedStartAt)
+
+  if (
+    Number.isNaN(proposedDate.getTime()) ||
+    proposedDate.getTime() <= Date.now()
+  ) {
+    return response.status(400).json({
+      message: 'The requested new start time must be in the future.',
+    })
+  }
+
+  if (customerNote.length > 1000) {
+    return response.status(400).json({
+      message: 'Your note must not exceed 1,000 characters.',
+    })
+  }
+
+  const client = await pool.connect()
+  let transactionStarted = false
+
+  try {
+    await client.query('BEGIN')
+    transactionStarted = true
+
+    const groupResult = await client.query(
+      `
+        SELECT
+          booking_group_id,
+          access_code_hash
+        FROM court_booking.booking_groups
+        WHERE reservation_reference = $1
+        FOR UPDATE
+      `,
+      [reference]
+    )
+
+    const group = groupResult.rows[0]
+
+    if (!group || !group.access_code_hash) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const storedHash = String(group.access_code_hash).trim()
+    const suppliedHash = createHash('sha256')
+      .update(accessCode)
+      .digest('hex')
+
+    if (!/^[a-f0-9]{64}$/i.test(storedHash)) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const storedBuffer = Buffer.from(storedHash, 'hex')
+    const suppliedBuffer = Buffer.from(suppliedHash, 'hex')
+
+    if (!timingSafeEqual(storedBuffer, suppliedBuffer)) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return response.status(401).json({
+        message: 'Invalid reservation reference or access code.',
+      })
+    }
+
+    const bookingsResult = await client.query(
+      `
+        SELECT booking_id, status, start_at, end_at, court_id
+        FROM court_booking.bookings
+        WHERE booking_group_id = $1
+        ORDER BY start_at ASC
+        FOR UPDATE
+      `,
+      [group.booking_group_id]
+    )
+
+    if (bookingsResult.rows.length === 0) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return response.status(404).json({
+        message: 'No bookings were found for this reservation.',
+      })
+    }
+
+    const inactiveBooking = bookingsResult.rows.some(
+      (booking) => !['pending', 'confirmed'].includes(booking.status)
+    )
+
+    if (inactiveBooking) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return response.status(409).json({
+        message: 'This reservation cannot be rescheduled because one or more bookings are no longer active.',
+      })
+    }
+
+    const requestResult = await client.query(
+      `
+        INSERT INTO court_booking.reservation_requests (
+          booking_group_id,
+          request_type,
+          proposed_start_at,
+          status,
+          customer_note
+        )
+        VALUES ($1, 'schedule_change', $2, 'pending', $3)
+        RETURNING request_id, proposed_start_at, status, created_at
+      `,
+      [
+        group.booking_group_id,
+        proposedDate.toISOString(),
+        customerNote || null,
+      ]
+    )
+
+    await client.query('COMMIT')
+    transactionStarted = false
+
+    const savedRequest = requestResult.rows[0]
+
+    return response.status(201).json({
+      message: 'Your reschedule request has been submitted for admin review.',
+      request: {
+        requestId: Number(savedRequest.request_id),
+        type: 'schedule_change',
+        proposedStartAt: savedRequest.proposed_start_at,
+        status: savedRequest.status,
+        createdAt: savedRequest.created_at,
+      },
+    })
+  } catch (error) {
+    if (transactionStarted) {
+      await client.query('ROLLBACK').catch(() => {})
+    }
+
+    if (error.code === '23505') {
+      return response.status(409).json({
+        message: 'You already have a pending request for this reservation. Wait for the admin to review it.',
+      })
+    }
+
+    console.error('Reschedule request failed:', error.message)
+
+    return response.status(500).json({
+      message: 'Your reschedule request could not be submitted. Please try again.',
+    })
+  } finally {
+    client.release()
+  }
+})
 // Keep this AFTER the existing API routes and BEFORE the API error handler.
 app.use('/api', adminRouter)
 

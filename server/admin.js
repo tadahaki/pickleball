@@ -240,6 +240,447 @@ router.get('/admin/payments', requireAuth, activeUser, async (request, response)
   }
 })
 
+// List pending customer reschedule requests for owner and staff.
+router.get('/admin/reschedule-requests', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        rr.request_id,
+        rr.booking_group_id,
+        rr.proposed_start_at,
+        rr.customer_note,
+        rr.created_at,
+        bg.customer_name,
+        bg.contact_number,
+        bg.email,
+        bg.reservation_reference,
+        COALESCE(
+          (
+            SELECT c.court_name
+            FROM court_booking.courts c
+            WHERE c.court_id = COALESCE(
+              (
+                SELECT b2.court_id
+                FROM court_booking.bookings b2
+                WHERE b2.booking_group_id = bg.booking_group_id
+                  AND b2.court_id IS NOT NULL
+                ORDER BY b2.start_at
+                LIMIT 1
+              ),
+              bg.preferred_court_id
+            )
+          ),
+          'Court not assigned'
+        ) AS court_name,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'bookingId', b.booking_id,
+              'startAt', b.start_at,
+              'endAt', b.end_at,
+              'status', b.status
+            )
+            ORDER BY b.start_at
+          ) FILTER (WHERE b.booking_id IS NOT NULL),
+          '[]'::json
+        ) AS bookings
+      FROM court_booking.reservation_requests rr
+      JOIN court_booking.booking_groups bg
+        ON bg.booking_group_id = rr.booking_group_id
+      LEFT JOIN court_booking.bookings b
+        ON b.booking_group_id = bg.booking_group_id
+      WHERE rr.request_type = 'schedule_change'
+        AND rr.status = 'pending'
+      GROUP BY
+        rr.request_id,
+        rr.booking_group_id,
+        rr.proposed_start_at,
+        rr.customer_note,
+        rr.created_at,
+        bg.booking_group_id,
+        bg.customer_name,
+        bg.contact_number,
+        bg.email,
+        bg.reservation_reference,
+        bg.preferred_court_id
+      ORDER BY rr.created_at ASC
+    `)
+
+    return response.json({
+      requests: result.rows.map((row) => ({
+        requestId: Number(row.request_id),
+        bookingGroupId: Number(row.booking_group_id),
+        customerName: row.customer_name,
+        contactNumber: row.contact_number,
+        email: row.email,
+        reservationReference: row.reservation_reference,
+        courtName: row.court_name,
+        proposedStartAt: row.proposed_start_at,
+        customerNote: row.customer_note,
+        createdAt: row.created_at,
+        bookings: row.bookings,
+      })),
+    })
+  } catch (error) {
+    console.error('Admin reschedule request list failed:', error.message)
+    return response.status(503).json({
+      message: 'Reschedule requests could not be loaded.',
+    })
+  }
+})
+
+// Approve or decline a customer reschedule request atomically.
+router.patch(
+  '/admin/reschedule-requests/:id/review',
+  requireAuth,
+  activeUser,
+  async (request, response) => {
+    const id = request.params.id
+    const decision = request.body?.decision
+    const adminNote =
+      typeof request.body?.adminNote === 'string'
+        ? request.body.adminNote.trim()
+        : ''
+
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+      return response.status(400).json({ message: 'Invalid reschedule request.' })
+    }
+
+    if (!['approve', 'decline'].includes(decision)) {
+      return response.status(400).json({
+        message: 'Choose approve or decline.',
+      })
+    }
+
+    if (adminNote.length > 1000) {
+      return response.status(400).json({
+        message: 'The admin note must not exceed 1000 characters.',
+      })
+    }
+
+    const client = await pool.connect()
+    let transactionStarted = false
+
+    try {
+      await client.query('BEGIN')
+      transactionStarted = true
+
+      const requestResult = await client.query(
+        `
+          SELECT
+            request_id,
+            booking_group_id,
+            proposed_start_at,
+            status,
+            request_type
+          FROM court_booking.reservation_requests
+          WHERE request_id = $1
+          FOR UPDATE
+        `,
+        [Number(id)]
+      )
+
+      if (!requestResult.rowCount) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(404).json({
+          message: 'Reschedule request not found.',
+        })
+      }
+
+      const reschedule = requestResult.rows[0]
+
+      if (
+        reschedule.status !== 'pending' ||
+        reschedule.request_type !== 'schedule_change'
+      ) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(409).json({
+          message: 'This reschedule request has already been reviewed.',
+        })
+      }
+
+      const groupResult = await client.query(
+        `
+          SELECT booking_group_id, preferred_court_id
+          FROM court_booking.booking_groups
+          WHERE booking_group_id = $1
+          FOR UPDATE
+        `,
+        [reschedule.booking_group_id]
+      )
+
+      if (!groupResult.rowCount) {
+        throw new Error('The reservation group could not be found.')
+      }
+
+      const group = groupResult.rows[0]
+
+      const bookingsResult = await client.query(
+        `
+          SELECT booking_id, court_id, start_at, end_at, status
+          FROM court_booking.bookings
+          WHERE booking_group_id = $1
+          ORDER BY start_at
+          FOR UPDATE
+        `,
+        [reschedule.booking_group_id]
+      )
+
+      const bookings = bookingsResult.rows
+
+      if (!bookings.length) {
+        throw new Error('No booking slots were found for this reservation.')
+      }
+
+      if (
+        bookings.some(
+          (booking) => !['pending', 'confirmed'].includes(booking.status)
+        )
+      ) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(409).json({
+          message: 'This reservation can no longer be rescheduled.',
+        })
+      }
+
+      const adminId = Number(request.adminUser.user_id)
+
+      if (decision === 'decline') {
+        await client.query(
+          `
+            UPDATE court_booking.reservation_requests
+            SET status = 'declined',
+                admin_note = $2,
+                reviewed_by_admin = $3,
+                reviewed_at = NOW()
+            WHERE request_id = $1
+          `,
+          [Number(id), adminNote || null, adminId]
+        )
+
+        await client.query('COMMIT')
+        transactionStarted = false
+
+        return response.json({
+          message: 'Reschedule request declined.',
+          requestId: Number(id),
+          status: 'declined',
+        })
+      }
+
+      const courtId =
+        bookings.find((booking) => booking.court_id !== null)?.court_id ??
+        group.preferred_court_id
+
+      if (!courtId) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(409).json({
+          message: 'The reservation has no court assigned.',
+        })
+      }
+
+      if (
+        bookings.some(
+          (booking) =>
+            booking.court_id !== null &&
+            Number(booking.court_id) !== Number(courtId)
+        )
+      ) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(409).json({
+          message: 'The reservation contains inconsistent court assignments.',
+        })
+      }
+
+      const originalFirstStart = new Date(bookings[0].start_at).getTime()
+      const proposedStart = new Date(reschedule.proposed_start_at).getTime()
+      const shiftMilliseconds = proposedStart - originalFirstStart
+
+      if (
+        !Number.isFinite(originalFirstStart) ||
+        !Number.isFinite(proposedStart) ||
+        shiftMilliseconds === 0
+      ) {
+        await client.query('ROLLBACK')
+        transactionStarted = false
+        return response.status(400).json({
+          message: 'The proposed schedule is invalid.',
+        })
+      }
+
+      const shiftedBookings = bookings.map((booking) => ({
+        bookingId: Number(booking.booking_id),
+        startAt: new Date(
+          new Date(booking.start_at).getTime() + shiftMilliseconds
+        ),
+        endAt: new Date(
+          new Date(booking.end_at).getTime() + shiftMilliseconds
+        ),
+      }))
+
+      for (const slot of shiftedBookings) {
+        if (
+          !Number.isFinite(slot.startAt.getTime()) ||
+          !Number.isFinite(slot.endAt.getTime()) ||
+          slot.startAt <= new Date() ||
+          slot.endAt <= slot.startAt
+        ) {
+          await client.query('ROLLBACK')
+          transactionStarted = false
+          return response.status(400).json({
+            message: 'The proposed schedule contains an invalid or past time.',
+          })
+        }
+
+        const scheduleResult = await client.query(
+          `
+            SELECT
+              is_closed,
+              opening_time,
+              closing_time,
+              (
+                ($2::timestamptz AT TIME ZONE 'Asia/Manila')::date =
+                ($3::timestamptz AT TIME ZONE 'Asia/Manila')::date
+              ) AS same_day,
+              (
+                ($2::timestamptz AT TIME ZONE 'Asia/Manila')::time >= opening_time
+                AND
+                ($3::timestamptz AT TIME ZONE 'Asia/Manila')::time <= closing_time
+              ) AS within_hours
+            FROM court_booking.court_schedules
+            WHERE court_id = $1
+              AND day_of_week = EXTRACT(
+                DOW FROM ($2::timestamptz AT TIME ZONE 'Asia/Manila')
+              )::int
+          `,
+          [Number(courtId), slot.startAt.toISOString(), slot.endAt.toISOString()]
+        )
+
+        const schedule = scheduleResult.rows[0]
+
+        if (
+          !schedule ||
+          schedule.is_closed ||
+          !schedule.same_day ||
+          !schedule.within_hours
+        ) {
+          await client.query('ROLLBACK')
+          transactionStarted = false
+          return response.status(409).json({
+            message:
+              'The proposed schedule falls outside the court operating hours or on a closed day. The reservation was not changed.',
+          })
+        }
+
+        const conflictResult = await client.query(
+          `
+            SELECT EXISTS (
+              SELECT 1
+              FROM court_booking.bookings
+              WHERE status = 'confirmed'
+                AND court_id = $1
+                AND booking_group_id <> $2
+                AND start_at < $4
+                AND end_at > $3
+            ) AS is_conflicting
+          `,
+          [
+            Number(courtId),
+            Number(reschedule.booking_group_id),
+            slot.startAt.toISOString(),
+            slot.endAt.toISOString(),
+          ]
+        )
+        if (conflictResult.rows[0].is_maintenance) {
+          await client.query('ROLLBACK')
+          transactionStarted = false
+
+          return response.status(409).json({
+            message:
+              'The proposed schedule overlaps court maintenance. The reservation was not changed.',
+          })
+        }
+        if (conflictResult.rows[0].is_conflicting) {
+          await client.query('ROLLBACK')
+          transactionStarted = false
+          return response.status(409).json({
+            message:
+              'One or more proposed times overlap another confirmed reservation. The reservation was not changed.',
+          })
+        }
+      }
+
+      // Move every booking by the same time difference.
+      for (const slot of shiftedBookings) {
+        await client.query(
+          `
+            UPDATE court_booking.bookings
+            SET start_at = $2,
+                end_at = $3,
+                updated_at = NOW()
+            WHERE booking_id = $1
+          `,
+          [
+            slot.bookingId,
+            slot.startAt.toISOString(),
+            slot.endAt.toISOString(),
+          ]
+        )
+      }
+
+      await client.query(
+        `
+          UPDATE court_booking.reservation_requests
+          SET status = 'approved',
+              admin_note = $2,
+              reviewed_by_admin = $3,
+              reviewed_at = NOW()
+          WHERE request_id = $1
+        `,
+        [Number(id), adminNote || null, adminId]
+      )
+
+      await client.query('COMMIT')
+      transactionStarted = false
+
+      return response.json({
+        message: 'Reschedule request approved. All reservation slots were moved.',
+        requestId: Number(id),
+        status: 'approved',
+        bookingsUpdated: shiftedBookings.length,
+      })
+    } catch (error) {
+      if (transactionStarted) {
+        await client.query('ROLLBACK').catch(() => {})
+      }
+
+      if (error.code === '23P01') {
+        return response.status(409).json({
+          message:
+            'The proposed schedule overlaps another confirmed reservation. No booking was changed.',
+        })
+      }
+
+      console.error('Admin reschedule review failed:', error.message)
+
+      return response.status(503).json({
+        message:
+          error.message === 'No booking slots were found for this reservation.' ||
+          error.message === 'The reservation group could not be found.'
+            ? error.message
+            : 'The reschedule request could not be reviewed. Please try again.',
+      })
+    } finally {
+      client.release()
+    }
+  }
+)
+
 // Receipt files are private and can only be retrieved by authenticated admins.
 router.get('/admin/payments/:id/receipt', requireAuth, activeUser, async (request, response) => {
   const id = request.params.id
@@ -699,6 +1140,619 @@ router.put('/admin/payment-settings/gcash-qr', requireAuth, activeUser, async (r
     if (fileWritten) await unlink(targetPath).catch(() => {})
     console.error('GCash QR upload failed:', error.message)
     return response.status(503).json({ message: 'The GCash QR code could not be saved.' })
+  }
+})
+
+// Dashboard data for authenticated owner and staff accounts.
+router.get('/admin/dashboard', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const [summaryResult, revenueResult, courtsResult, upcomingResult] = await Promise.all([
+      pool.query(`
+        SELECT
+          COALESCE((
+            SELECT SUM(amount)
+            FROM court_booking.payments
+            WHERE status = 'verified'
+              AND verified_at IS NOT NULL
+              AND (verified_at AT TIME ZONE 'Asia/Manila')::date =
+                  (NOW() AT TIME ZONE 'Asia/Manila')::date
+          ), 0) AS revenue_today,
+
+          (
+            SELECT COUNT(DISTINCT booking_group_id)
+            FROM court_booking.bookings
+            WHERE status = 'confirmed'
+              AND (start_at AT TIME ZONE 'Asia/Manila')::date =
+                  (NOW() AT TIME ZONE 'Asia/Manila')::date
+          ) AS reservations_today,
+
+          (
+            SELECT COUNT(*)
+            FROM court_booking.payments
+            WHERE status = 'pending_verification'
+              AND booking_group_id IS NOT NULL
+          ) AS pending_payments,
+
+          COALESCE((
+            SELECT ROUND(
+              100.0 * MAX(hourly_occupancy.occupied) /
+              NULLIF((SELECT COUNT(*) FROM court_booking.courts WHERE is_active = TRUE), 0)
+            )
+            FROM (
+              SELECT
+                hour_slot.hour_start,
+                COUNT(DISTINCT b.court_id)::numeric AS occupied
+              FROM generate_series(
+                date_trunc('day', NOW() AT TIME ZONE 'Asia/Manila'),
+                date_trunc('day', NOW() AT TIME ZONE 'Asia/Manila') + INTERVAL '23 hours',
+                INTERVAL '1 hour'
+              ) AS hour_slot(hour_start)
+              LEFT JOIN court_booking.bookings b
+                ON b.status = 'confirmed'
+                AND b.court_id IS NOT NULL
+                AND b.start_at < (
+                  (hour_slot.hour_start + INTERVAL '1 hour')
+                  AT TIME ZONE 'Asia/Manila'
+                )
+                AND b.end_at > (
+                  hour_slot.hour_start AT TIME ZONE 'Asia/Manila'
+                )
+              GROUP BY hour_slot.hour_start
+            ) AS hourly_occupancy
+          ), 0) AS peak_occupancy
+      `),
+
+      pool.query(`
+        SELECT
+          dates.day::date AS date,
+          COALESCE(SUM(p.amount), 0) AS revenue
+        FROM generate_series(
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 6,
+          (NOW() AT TIME ZONE 'Asia/Manila')::date,
+          INTERVAL '1 day'
+        ) AS dates(day)
+        LEFT JOIN court_booking.payments p
+          ON p.status = 'verified'
+          AND p.verified_at IS NOT NULL
+          AND (p.verified_at AT TIME ZONE 'Asia/Manila')::date = dates.day::date
+        GROUP BY dates.day
+        ORDER BY dates.day
+      `),
+
+      pool.query(`
+        SELECT
+          c.court_id,
+          c.court_name,
+          c.court_type,
+          c.hourly_rate,
+          CASE
+            WHEN s.schedule_id IS NULL OR s.is_closed THEN 'closed'
+            WHEN current_booking.booking_id IS NOT NULL THEN 'in_use'
+            ELSE 'available'
+          END AS live_status,
+          current_booking.customer_name,
+          current_booking.end_at
+        FROM court_booking.courts c
+        LEFT JOIN court_booking.court_schedules s
+          ON s.court_id = c.court_id
+          AND s.day_of_week =
+            EXTRACT(DOW FROM NOW() AT TIME ZONE 'Asia/Manila')::smallint
+        LEFT JOIN LATERAL (
+          SELECT b.booking_id, b.customer_name, b.end_at
+          FROM court_booking.bookings b
+          WHERE b.court_id = c.court_id
+            AND b.status = 'confirmed'
+            AND b.start_at <= NOW()
+            AND b.end_at > NOW()
+          ORDER BY b.start_at
+          LIMIT 1
+        ) current_booking ON TRUE
+        WHERE c.is_active = TRUE
+        ORDER BY c.court_id
+      `),
+
+      pool.query(`
+        SELECT
+          b.booking_id,
+          b.booking_group_id,
+          b.customer_name,
+          b.start_at,
+          b.end_at,
+          c.court_name,
+          bg.total_amount,
+          bg.status AS group_status
+        FROM court_booking.bookings b
+        LEFT JOIN court_booking.courts c
+          ON c.court_id = b.court_id
+        LEFT JOIN court_booking.booking_groups bg
+          ON bg.booking_group_id = b.booking_group_id
+        WHERE b.status = 'confirmed'
+          AND b.start_at >= NOW()
+        ORDER BY b.start_at
+        LIMIT 8
+      `),
+    ])
+
+    const summary = summaryResult.rows[0]
+
+    response.set('Cache-Control', 'no-store').json({
+      summary: {
+        revenueToday: Number(summary.revenue_today),
+        reservationsToday: Number(summary.reservations_today),
+        peakOccupancy: Number(summary.peak_occupancy),
+        pendingPayments: Number(summary.pending_payments),
+      },
+      weeklyRevenue: revenueResult.rows.map((row) => ({
+        date: row.date,
+        revenue: Number(row.revenue),
+      })),
+      courts: courtsResult.rows.map((row) => ({
+        id: Number(row.court_id),
+        name: row.court_name,
+        type: row.court_type,
+        hourlyRate: Number(row.hourly_rate),
+        status: row.live_status,
+        currentCustomer: row.customer_name || null,
+        currentBookingEndsAt: row.end_at || null,
+      })),
+      upcomingReservations: upcomingResult.rows.map((row) => ({
+        bookingId: Number(row.booking_id),
+        bookingGroupId: Number(row.booking_group_id),
+        customerName: row.customer_name,
+        courtName: row.court_name || 'Court not assigned',
+        startAt: row.start_at,
+        endAt: row.end_at,
+        totalAmount: Number(row.total_amount || 0),
+      })),
+    })
+  } catch (error) {
+    console.error('Admin dashboard data failed:', error.message)
+    response.status(503).json({
+      message: 'Dashboard information could not be loaded.',
+    })
+  }
+})
+// Customers with verified payments and their booking schedules.
+router.get('/admin/customers-paid', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        p.payment_id,
+        p.amount,
+        p.payment_method,
+        p.reference_number,
+        p.verified_at,
+        COALESCE(bg.customer_name, b.customer_name) AS customer_name,
+        COALESCE(bg.contact_number, b.contact_number) AS contact_number,
+        COALESCE(bg.email, b.email) AS email,
+        b.booking_id,
+        b.start_at,
+        b.end_at,
+        c.court_name
+      FROM court_booking.payments p
+      LEFT JOIN court_booking.booking_groups bg
+        ON bg.booking_group_id = p.booking_group_id
+      LEFT JOIN court_booking.bookings b
+        ON (
+          (p.booking_group_id IS NOT NULL
+            AND b.booking_group_id = p.booking_group_id)
+          OR
+          (p.booking_id IS NOT NULL
+            AND b.booking_id = p.booking_id)
+        )
+      LEFT JOIN court_booking.courts c
+        ON c.court_id = b.court_id
+      WHERE p.status = 'verified'
+      ORDER BY p.verified_at DESC NULLS LAST, b.start_at DESC
+      LIMIT 500
+    `)
+
+    response.set('Cache-Control', 'no-store').json({
+      customers: result.rows.map((row) => ({
+        paymentId: Number(row.payment_id),
+        customerName: row.customer_name || 'Unknown customer',
+        contactNumber: row.contact_number || '',
+        email: row.email || '',
+        amount: Number(row.amount || 0),
+        paymentMethod: row.payment_method || '',
+        referenceNumber: row.reference_number || '',
+        verifiedAt: row.verified_at,
+        bookingId: row.booking_id ? Number(row.booking_id) : null,
+        courtName: row.court_name || 'Court not assigned',
+        startAt: row.start_at,
+        endAt: row.end_at,
+      })),
+    })
+  } catch (error) {
+    console.error('Paid customers query failed:', error.message)
+    response.status(503).json({
+      message: 'Paid customer information could not be loaded.',
+    })
+  }
+})
+
+// Revenue and reservation reports for the last 30 days.
+router.get('/admin/reports', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const [dailyRevenue, reservationSummary, paymentSummary] = await Promise.all([
+      pool.query(`
+        SELECT
+          dates.day::date AS date,
+          COALESCE(SUM(p.amount), 0) AS revenue
+        FROM generate_series(
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29,
+          (NOW() AT TIME ZONE 'Asia/Manila')::date,
+          INTERVAL '1 day'
+        ) AS dates(day)
+        LEFT JOIN court_booking.payments p
+          ON p.status = 'verified'
+          AND p.verified_at IS NOT NULL
+          AND (p.verified_at AT TIME ZONE 'Asia/Manila')::date = dates.day::date
+        GROUP BY dates.day
+        ORDER BY dates.day
+      `),
+
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'confirmed') AS confirmed,
+          COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+          COUNT(*) FILTER (WHERE status = 'declined') AS declined,
+          COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled,
+          COUNT(*) AS total
+        FROM court_booking.booking_groups
+        WHERE (created_at AT TIME ZONE 'Asia/Manila')::date >=
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29
+      `),
+
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'verified') AS verified,
+          COUNT(*) FILTER (WHERE status = 'pending_verification') AS pending,
+          COUNT(*) FILTER (WHERE status = 'rejected') AS rejected,
+          COALESCE(SUM(amount) FILTER (WHERE status = 'verified'), 0) AS total_revenue
+        FROM court_booking.payments
+        WHERE (created_at AT TIME ZONE 'Asia/Manila')::date >=
+          (NOW() AT TIME ZONE 'Asia/Manila')::date - 29
+      `),
+    ])
+
+    const reservations = reservationSummary.rows[0]
+    const payments = paymentSummary.rows[0]
+
+    response.set('Cache-Control', 'no-store').json({
+      dailyRevenue: dailyRevenue.rows.map((row) => ({
+        date: row.date,
+        revenue: Number(row.revenue),
+      })),
+      reservations: {
+        total: Number(reservations.total),
+        confirmed: Number(reservations.confirmed),
+        pending: Number(reservations.pending),
+        declined: Number(reservations.declined),
+        cancelled: Number(reservations.cancelled),
+      },
+      payments: {
+        verified: Number(payments.verified),
+        pending: Number(payments.pending),
+        rejected: Number(payments.rejected),
+        totalRevenue: Number(payments.total_revenue),
+      },
+    })
+  } catch (error) {
+    console.error('Admin reports query failed:', error.message)
+    response.status(503).json({
+      message: 'Reports could not be loaded.',
+    })
+  }
+})
+
+// ============================================================
+// COURT MANAGEMENT
+// Owner and Staff
+// ============================================================
+
+// GET /api/admin/courts
+router.get('/admin/courts', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        c.court_id,
+        c.court_name,
+        c.court_type,
+        c.surface,
+        c.hourly_rate,
+        c.description,
+        c.is_active,
+        COALESCE(
+          json_agg(
+            json_build_object(
+              'dayOfWeek', s.day_of_week,
+              'openingTime', s.opening_time,
+              'closingTime', s.closing_time,
+              'isClosed', s.is_closed
+            ) ORDER BY s.day_of_week
+          ) FILTER (WHERE s.schedule_id IS NOT NULL),
+          '[]'
+        ) AS schedules
+      FROM court_booking.courts c
+      LEFT JOIN court_booking.court_schedules s
+        ON s.court_id = c.court_id
+      GROUP BY c.court_id
+      ORDER BY c.court_id
+    `)
+
+    response.set('Cache-Control', 'no-store').json({
+      courts: result.rows.map((row) => ({
+        id: Number(row.court_id),
+        name: row.court_name,
+        type: row.court_type,
+        surface: row.surface,
+        hourlyRate: Number(row.hourly_rate),
+        description: row.description,
+        isActive: row.is_active,
+        schedules: row.schedules,
+      })),
+    })
+  } catch (error) {
+    console.error('Admin courts query failed:', error.message)
+    response.status(503).json({ message: 'Courts could not be loaded.' })
+  }
+})
+
+// POST /api/admin/courts
+router.post('/admin/courts', requireAuth, activeUser, async (request, response) => {
+  const {
+    name,
+    type,
+    surface,
+    hourlyRate,
+    description,
+    schedules,
+  } = request.body
+
+  if (
+    typeof name !== 'string' ||
+    !name.trim() ||
+    name.trim().length > 80
+  ) {
+    return response.status(400).json({ message: 'Enter a court name (maximum 80 characters).' })
+  }
+
+  if (!['indoor', 'outdoor'].includes(type)) {
+    return response.status(400).json({ message: 'Court type must be indoor or outdoor.' })
+  }
+
+  const rate = Number(hourlyRate)
+  if (!Number.isFinite(rate) || rate < 0 || rate > 99999999.99) {
+    return response.status(400).json({ message: 'Enter a valid hourly rate.' })
+  }
+
+  if (
+    surface !== undefined &&
+    surface !== null &&
+    (typeof surface !== 'string' || surface.trim().length > 80)
+  ) {
+    return response.status(400).json({ message: 'Surface must be 80 characters or fewer.' })
+  }
+
+  if (
+    description !== undefined &&
+    description !== null &&
+    (typeof description !== 'string' || description.length > 5000)
+  ) {
+    return response.status(400).json({ message: 'Description is too long.' })
+  }
+
+  if (!Array.isArray(schedules) || schedules.length !== 7) {
+    return response.status(400).json({ message: 'Provide exactly seven daily schedules.' })
+  }
+
+  const seenDays = new Set()
+
+  for (const schedule of schedules) {
+    if (
+      !schedule ||
+      !Number.isInteger(schedule.dayOfWeek) ||
+      schedule.dayOfWeek < 0 ||
+      schedule.dayOfWeek > 6 ||
+      seenDays.has(schedule.dayOfWeek) ||
+      typeof schedule.isClosed !== 'boolean'
+    ) {
+      return response.status(400).json({ message: 'Invalid or duplicate day in weekly schedule.' })
+    }
+
+    seenDays.add(schedule.dayOfWeek)
+
+    if (!schedule.isClosed) {
+      const validTime = (value) =>
+        typeof value === 'string' &&
+        /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(value)
+
+      if (
+        !validTime(schedule.openingTime) ||
+        !validTime(schedule.closingTime) ||
+        schedule.openingTime >= schedule.closingTime
+      ) {
+        return response.status(400).json({
+          message: `Provide valid opening and closing times for day ${schedule.dayOfWeek}.`,
+        })
+      }
+    }
+  }
+
+  const client = await pool.connect()
+
+  try {
+    await client.query('BEGIN')
+
+    const courtResult = await client.query(
+      `INSERT INTO court_booking.courts
+        (court_name, court_type, surface, hourly_rate, description)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING court_id`,
+      [
+        name.trim(),
+        type,
+        surface?.trim() || null,
+        rate,
+        description?.trim() || null,
+      ]
+    )
+
+    const courtId = courtResult.rows[0].court_id
+
+    for (const schedule of schedules) {
+      await client.query(
+        `INSERT INTO court_booking.court_schedules
+          (court_id, day_of_week, opening_time, closing_time, is_closed)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          courtId,
+          schedule.dayOfWeek,
+          schedule.isClosed ? null : schedule.openingTime,
+          schedule.isClosed ? null : schedule.closingTime,
+          schedule.isClosed,
+        ]
+      )
+    }
+
+    await client.query('COMMIT')
+
+    response.status(201).json({
+      message: 'Court created successfully.',
+      courtId: Number(courtId),
+    })
+  } catch (error) {
+    await client.query('ROLLBACK')
+
+    if (error.code === '23505') {
+      return response.status(409).json({ message: 'A court with that name already exists.' })
+    }
+
+    console.error('Court creation failed:', error.message)
+    response.status(500).json({ message: 'Court could not be created.' })
+  } finally {
+    client.release()
+  }
+})
+
+// GET /api/admin/maintenance
+router.get('/admin/maintenance', requireAuth, activeUser, async (_request, response) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        m.maintenance_id,
+        m.court_id,
+        c.court_name,
+        m.reason,
+        m.start_at,
+        m.end_at,
+        m.status,
+        m.created_at
+      FROM court_booking.court_maintenance m
+      JOIN court_booking.courts c
+        ON c.court_id = m.court_id
+      ORDER BY m.start_at DESC
+    `)
+
+    response.set('Cache-Control', 'no-store').json({
+      maintenance: result.rows.map((row) => ({
+        id: Number(row.maintenance_id),
+        courtId: Number(row.court_id),
+        courtName: row.court_name,
+        reason: row.reason,
+        startAt: row.start_at,
+        endAt: row.end_at,
+        status: row.status,
+        createdAt: row.created_at,
+      })),
+    })
+  } catch (error) {
+    console.error('Maintenance query failed:', error.message)
+    response.status(503).json({ message: 'Maintenance records could not be loaded.' })
+  }
+})
+
+// POST /api/admin/maintenance
+router.post('/admin/maintenance', requireAuth, activeUser, async (request, response) => {
+  const { courtId, reason, startAt, endAt } = request.body
+
+  const id = Number(courtId)
+  const start = new Date(startAt)
+  const end = new Date(endAt)
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return response.status(400).json({ message: 'Choose a valid court.' })
+  }
+
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 255) {
+    return response.status(400).json({ message: 'Enter a maintenance reason (maximum 255 characters).' })
+  }
+
+  if (
+    typeof startAt !== 'string' ||
+    typeof endAt !== 'string' ||
+    !Number.isFinite(start.getTime()) ||
+    !Number.isFinite(end.getTime()) ||
+    end <= start
+  ) {
+    return response.status(400).json({ message: 'Choose a valid maintenance start and end time.' })
+  }
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO court_booking.court_maintenance
+        (court_id, reason, start_at, end_at)
+       SELECT c.court_id, $2, $3, $4
+       FROM court_booking.courts c
+       WHERE c.court_id = $1
+         AND c.is_active = TRUE
+       RETURNING maintenance_id`,
+      [id, reason.trim(), start.toISOString(), end.toISOString()]
+    )
+
+    if (!result.rows.length) {
+      return response.status(404).json({ message: 'Active court not found.' })
+    }
+
+    response.status(201).json({
+      message: 'Maintenance scheduled successfully.',
+      maintenanceId: Number(result.rows[0].maintenance_id),
+    })
+  } catch (error) {
+    console.error('Maintenance creation failed:', error.message)
+    response.status(500).json({ message: 'Maintenance could not be scheduled.' })
+  }
+})
+
+// PATCH /api/admin/maintenance/:id/cancel
+router.patch('/admin/maintenance/:id/cancel', requireAuth, activeUser, async (request, response) => {
+  const id = Number(request.params.id)
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return response.status(400).json({ message: 'Invalid maintenance record.' })
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE court_booking.court_maintenance
+       SET status = 'cancelled'
+       WHERE maintenance_id = $1
+         AND status = 'scheduled'
+       RETURNING maintenance_id`,
+      [id]
+    )
+
+    if (!result.rows.length) {
+      return response.status(404).json({
+        message: 'Scheduled maintenance record not found.',
+      })
+    }
+
+    response.json({ message: 'Maintenance cancelled successfully.' })
+  } catch (error) {
+    console.error('Maintenance cancellation failed:', error.message)
+    response.status(500).json({ message: 'Maintenance could not be cancelled.' })
   }
 })
 
