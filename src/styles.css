@@ -11,6 +11,7 @@
   --bs-body-bg: #101513;
 }
 
+html { scrollbar-gutter: stable; }
 body { min-width: 0; }
 
 a { color: inherit; text-decoration: none; }
@@ -229,6 +230,25 @@ button:focus-visible,
 .status-selected { background: var(--ink); }
 .status-held { border-color: #8e7955; background: #3c3424; }
 .status-maintenance { border-color: #bc9964; background: #493922; }
+
+.schedule-content { position: relative; display: flow-root; }
+.schedule-content-grid { transition: opacity 160ms ease; }
+.schedule-content[aria-busy='true'] .schedule-content-grid { opacity: .35; }
+.schedule-content .schedule-loading {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  padding: 16px;
+  color: var(--ink);
+  text-shadow: 0 1px 4px #101513;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .schedule-content-grid { transition: none; }
+}
 
 .schedule-grid { display: grid; gap: 9px; margin-top: 20px; }
 .schedule-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); align-items: center; gap: 8px; }

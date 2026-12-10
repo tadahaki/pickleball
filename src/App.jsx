@@ -175,6 +175,8 @@ function useAvailability(date, courtId) {
 
   return {
     result: result?.url === url ? result : null,
+    // Keep the previous grid for layout only while the next date is loading.
+    previousData: result?.url !== url ? result?.data : null,
     retry,
   }
 }
@@ -435,12 +437,14 @@ function CustomerApp() {
   const scheduleTitle = useRef(null)
   const focusScheduleOnReturn = useRef(false)
 
-  const { result, retry } = useAvailability(
+  const { result, previousData, retry } = useAvailability(
     date,
     page === 'home' ? '' : courtId
   )
 
   const schedule = result?.data?.schedule
+  const displaySchedule = schedule ?? previousData?.schedule
+  const scheduleLoading = !result
   const selectedDate = asDate(date)
   const today = venueDate.format(new Date())
 
@@ -667,7 +671,7 @@ const isCourts = page === 'courts' && !checkoutOpen
     court.slots.some((slot) => slot.available)
   ).length
 
-  const hasHeldSlots = schedule?.some((court) =>
+  const hasHeldSlots = displaySchedule?.some((court) =>
     court.slots.some((slot) => slot.heldUntil)
   )
 
@@ -675,7 +679,7 @@ const isCourts = page === 'courts' && !checkoutOpen
     ? ` · ${selection.times.map(timeLabel).join(', ')}`
     : ''
 
-  let summary = 'Checking court availability…'
+  let summary = 'Checking availability…'
 
   if (result?.error) {
     summary = 'Schedule unavailable'
@@ -890,33 +894,37 @@ const isCourts = page === 'courts' && !checkoutOpen
               </ul>
             </div>
 
-            {!result && (
-              <p className="schedule-message" role="status">
-                Loading time slots…
-              </p>
-            )}
+            <div className="schedule-content" aria-busy={scheduleLoading}>
+              {scheduleLoading && (
+                <p className={`schedule-message${displaySchedule ? ' schedule-loading' : ''}`} role="status">
+                  Loading time slots…
+                </p>
+              )}
 
-            {result?.error && (
-              <div className="schedule-message">
-                <p role="alert">{result.error}</p>
+              {result?.error && (
+                <div className="schedule-message">
+                  <p role="alert">{result.error}</p>
 
-                <button
-                  className="btn retry-button"
-                  type="button"
-                  onClick={retry}
-                >
-                  Try again
-                </button>
-              </div>
-            )}
+                  <button
+                    className="btn retry-button"
+                    type="button"
+                    onClick={retry}
+                  >
+                    Try again
+                  </button>
+                </div>
+              )}
 
-            {schedule && (
-              <Schedule
-                courts={schedule}
-                selection={selection}
-                onSelect={toggleSlot}
-              />
-            )}
+              {displaySchedule && (
+                <div className="schedule-content-grid" inert={scheduleLoading} aria-hidden={scheduleLoading || undefined}>
+                  <Schedule
+                    courts={displaySchedule}
+                    selection={selection}
+                    onSelect={toggleSlot}
+                  />
+                </div>
+              )}
+            </div>
           </section>
 
           {session && isCourts && selectionOpen && (
