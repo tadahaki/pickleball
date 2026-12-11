@@ -1700,3 +1700,250 @@ button {
     padding: 22px 20px;
   }
 }
+
+.admin-card-list {
+  display: grid;
+  gap: 16px;
+}
+
+.admin-reschedule-card {
+  padding: 25px;
+}
+
+.admin-reschedule-card .admin-reschedule-header {
+  align-items: flex-start;
+  margin-bottom: 20px;
+}
+
+.admin-reschedule-header h3 {
+  font-size: 18px;
+}
+
+.admin-reschedule-header p {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.admin-reschedule-contact-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 24px;
+}
+
+.admin-reschedule-contact-grid > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-soft);
+}
+
+.admin-reschedule-contact-grid small,
+.admin-reschedule-proposed-time small,
+.admin-reschedule-reason small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.35px;
+}
+
+.admin-reschedule-contact-grid strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.admin-reschedule-section {
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.admin-reschedule-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.admin-reschedule-section-heading h3 {
+  font-size: 14px;
+}
+
+.admin-reschedule-section-heading p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.admin-reschedule-table th {
+  padding-inline: 12px;
+  font-size: 10px;
+}
+
+.admin-reschedule-table td {
+  padding: 14px 12px;
+  font-size: 12px;
+}
+
+.admin-reschedule-proposal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 0.8fr);
+  gap: 14px 22px;
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.admin-reschedule-proposal .admin-reschedule-section-heading {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+.admin-reschedule-proposed-time,
+.admin-reschedule-reason {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.admin-reschedule-proposed-time strong {
+  color: var(--green);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.admin-reschedule-reason p {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.admin-reschedule-review {
+  margin-top: 22px;
+  padding-top: 19px;
+  border-top: 1px solid var(--border);
+}
+
+.admin-reschedule-review label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.admin-reschedule-review label span {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.admin-reschedule-review textarea {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-reschedule-review textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.admin-reschedule-review textarea:focus-visible {
+  border-color: var(--green);
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.admin-reschedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 13px;
+}
+
+.admin-reschedule-actions .admin-approve-button {
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.admin-reschedule-actions .admin-secondary-button {
+  min-height: 42px;
+  font-size: 11px;
+}
+
+.admin-reschedule-actions button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 850px) {
+  .admin-reschedule-contact-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .admin-reschedule-card {
+    padding: 16px;
+  }
+
+  .admin-reschedule-card .admin-reschedule-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .admin-reschedule-contact-grid {
+    gap: 8px;
+  }
+
+  .admin-reschedule-contact-grid > div {
+    padding: 11px;
+  }
+
+  .admin-reschedule-proposal {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 14px;
+  }
+
+  .admin-reschedule-proposal .admin-reschedule-section-heading {
+    grid-column: auto;
+  }
+
+  .admin-reschedule-actions {
+    flex-direction: column;
+  }
+
+  .admin-reschedule-actions button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 390px) {
+  .admin-reschedule-contact-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
