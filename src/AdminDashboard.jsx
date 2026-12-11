@@ -1324,8 +1324,8 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
     ) : (
       <div className="admin-card-list">
         {rescheduleRequests.map((request) => (
-          <section className="admin-panel" key={request.requestId}>
-            <div className="admin-panel-heading">
+          <section className="admin-panel admin-reschedule-card" key={request.requestId}>
+            <div className="admin-panel-heading admin-reschedule-header">
               <div>
                 <h3>{request.customerName}</h3>
                 <p>
@@ -1338,7 +1338,7 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
               </span>
             </div>
 
-            <div className="admin-detail-grid">
+            <div className="admin-detail-grid admin-reschedule-contact-grid">
               <div>
                 <small>Contact number</small>
                 <strong>{request.contactNumber || '—'}</strong>
@@ -1360,63 +1360,65 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
               </div>
             </div>
 
-            <div className="admin-panel-heading">
-              <div>
-                <h3>Current reservation schedule</h3>
-                <p>All booking slots in this reservation</p>
+            <section className="admin-reschedule-section">
+              <div className="admin-reschedule-section-heading">
+                <div>
+                  <h3>Current reservation schedule</h3>
+                  <p>All booking slots in this reservation</p>
+                </div>
               </div>
-            </div>
 
-            <div className="admin-table-wrap">
-              <table className="admin-table">
-                <thead>
-                  <tr>
-                    <th>Current schedule</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {(request.bookings || []).map((booking) => (
-                    <tr key={booking.bookingId}>
-                      <td>
-                        {dateTime(booking.startAt)}
-                        {' – '}
-                        {timeRange(booking.startAt, booking.endAt)}
-                      </td>
-                      <td>
-                        <span className={`admin-status-pill ${booking.status}`}>
-                          {booking.status}
-                        </span>
-                      </td>
+              <div className="admin-table-wrap">
+                <table className="admin-table admin-reschedule-table">
+                  <thead>
+                    <tr>
+                      <th>Current schedule</th>
+                      <th>Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
 
-            <div className="admin-panel-heading">
-              <div>
-                <h3>Proposed new schedule</h3>
-                <p>The customer wants to move the reservation to:</p>
+                  <tbody>
+                    {(request.bookings || []).map((booking) => (
+                      <tr key={booking.bookingId}>
+                        <td>
+                          {dateOnly(booking.startAt)}
+                          {' · '}
+                          {timeRange(booking.startAt, booking.endAt)}
+                        </td>
+                        <td>
+                          <span className={`admin-status-pill ${booking.status}`}>
+                            {booking.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            </div>
+            </section>
 
-            <div className="admin-detail-grid">
-              <div>
+            <section className="admin-reschedule-proposal">
+              <div className="admin-reschedule-section-heading">
+                <div>
+                  <h3>Proposed new schedule</h3>
+                  <p>The customer wants to move the reservation to:</p>
+                </div>
+              </div>
+
+              <div className="admin-reschedule-proposed-time">
                 <small>Requested start</small>
                 <strong>{dateTime(request.proposedStartAt)}</strong>
               </div>
-            </div>
 
-            <div className="admin-note-section">
-              <small>Customer's reason</small>
-              <p>{request.customerNote || 'No reason provided.'}</p>
-            </div>
+              <div className="admin-reschedule-reason">
+                <small>Customer's reason</small>
+                <p>{request.customerNote || 'No reason provided.'}</p>
+              </div>
+            </section>
 
-            <div className="admin-note-section">
+            <div className="admin-reschedule-review">
               <label htmlFor={`reschedule-note-${request.requestId}`}>
-                Admin note (optional)
+                Admin note <span>(optional)</span>
               </label>
 
               <textarea
@@ -1434,7 +1436,7 @@ const reviewRescheduleRequest = useCallback(async (requestId, decision) => {
               />
             </div>
 
-            <div className="admin-action-row">
+            <div className="admin-action-row admin-reschedule-actions">
               <button
                 className="admin-approve-button"
                 disabled={rescheduleActionId !== null}
