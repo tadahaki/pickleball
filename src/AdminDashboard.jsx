@@ -67,6 +67,7 @@ async function apiRequest(path, token, options = {}) {
 function Login({ onLogin }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -90,18 +91,27 @@ function Login({ onLogin }) {
 
   return (
     <main className="admin-login-page">
-      <form className="admin-login-card" onSubmit={submit}>
-        <div className="admin-brand-mark">P</div>
-        <p className="admin-eyebrow">PICKLEBALL COURT MANAGEMENT</p>
-        <h1>Admin Portal</h1>
-        <p className="admin-muted">Sign in to manage your facility.</p>
+      <header className="admin-login-header">
+        <span className="admin-login-wordmark">PICKLEBALL</span>
+      </header>
 
-        {error && <div className="admin-alert error">{error}</div>}
+      <form className="admin-login-card" onSubmit={submit} aria-labelledby="admin-login-title" aria-busy={busy}>
+        <header className="admin-login-heading">
+          <p className="admin-login-eyebrow">Your pickleball admin account</p>
+          <h1 id="admin-login-title">Welcome back.</h1>
+          <p className="admin-login-description">Great games start with you.</p>
+        </header>
+
+        {error && <div className="admin-login-error" role="alert">{error}</div>}
 
         <label htmlFor="admin-email">Email address</label>
         <input
           id="admin-email"
+          name="email"
           type="email"
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder="admin@example.com"
@@ -109,19 +119,41 @@ function Login({ onLogin }) {
         />
 
         <label htmlFor="admin-password">Password</label>
-        <input
-          id="admin-password"
-          type="password"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          placeholder="Enter your password"
-          required
-        />
+        <div className="admin-login-password">
+          <input
+            id="admin-password"
+            name="password"
+            type={showPassword ? 'text' : 'password'}
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="Enter your password"
+            required
+          />
+          <button
+            className="admin-login-password-toggle"
+            type="button"
+            aria-label={showPassword ? 'Hide password' : 'Show password'}
+            aria-controls="admin-password"
+            aria-pressed={showPassword}
+            onClick={() => setShowPassword((visible) => !visible)}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              {showPassword && <path d="m3 3 18 18" />}
+            </svg>
+          </button>
+        </div>
 
-        <button className="admin-primary-button full-width" disabled={busy}>
+        <button className="admin-login-submit" type="submit" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
+
+        <p className="admin-login-access">Authorized administrators and staff only.<br />Need access? Contact your facility administrator.</p>
       </form>
+
+      <p className="admin-login-signoff">Play With Purpose. Own<br />The Moment.</p>
     </main>
   )
 }
